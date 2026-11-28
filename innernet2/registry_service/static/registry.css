@@ -570,3 +570,7 @@ details.senderkey.private .actions { margin-top: 10px; display: flex; gap: 8px; 
 .share-bar { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .share-bar .btn { text-decoration: none; }
 @media (max-width: 600px) { .share-bar .btn { flex: 1 1 auto; justify-content: center; } }
+
+/* One button style with the website: black with a white outline; hover and active are inverted. */
+.btn-light { background: #000; color: #fff; border: 1px solid #fff; }
+.btn-light:hover:not(:disabled), .btn-light:active:not(:disabled), .btn-light[aria-pressed="true"] { background: #fff; color: #000; border-color: #fff; }
