@@ -339,6 +339,21 @@
     });
   }
 
+  /* What the home page's send box left for this page, read once and removed. */
+  function handoff() {
+    return new Promise(function (ok, bad) {
+      const r = indexedDB.open('innernet-handoff', 1);
+      r.onupgradeneeded = function () { r.result.createObjectStore('h'); };
+      r.onerror = function () { bad(r.error); };
+      r.onsuccess = function () {
+        const tx = r.result.transaction('h', 'readwrite'), st = tx.objectStore('h'), g = st.get('one');
+        g.onsuccess = function () { st.delete('one'); };
+        tx.oncomplete = function () { const v = g.result; ok(v && Date.now() - v.at < 600000 ? v : null); };
+        tx.onerror = function () { bad(tx.error); };
+      };
+    });
+  }
+
   function shortCode() {                     // 8 letters and digits for the short link (it names the send, not its key)
     const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; let out = '';
     C.random(8).forEach(function (b) { out += A[b % A.length]; });
@@ -979,6 +994,20 @@
         .finally(function () { busy = false; $('go').disabled = false; renderSent(); tally(); });
     });
     pick(null);
+    if (new URLSearchParams(location.search).get('from') === 'home') {      // content handed over by the home page's send box
+      history.replaceState(null, '', location.pathname + '#new');
+      const h = await handoff().catch(function () { return null; });
+      if (h) {
+        choose(null);
+        if (h.kind === 'note') {
+          const r = document.querySelector('input[name=kind][value=note]'); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true }));
+          $('text').value = h.text || ''; $('text').dispatchEvent(new Event('input'));
+        } else if (h.file) pick(h.file);
+        $('from').value = h.from || '';
+        const c = content();
+        if (c && c.size && c.size <= lim.max_bytes && $('from').value.trim()) $('wz-free').click();   // free size: seal and send at once
+      }
+    }
     const mk = new URLSearchParams(location.search).get('m');
     if (mk && /^[0-9a-f]{32}$/.test(mk) && location.hash.length > 20) {
       const code = location.hash.slice(1);

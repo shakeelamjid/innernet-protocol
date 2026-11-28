@@ -4,6 +4,7 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- The website's home page can hand a file or note to Send (`/registry/send?from=home`, passed inside the browser); a free-size send is sealed and sent at once.
 - Short links (`/s/<8 characters>#<22-character secret>`), copy and share buttons for the link and, separately, the PIN; the sender key is folded away, and opening one on a new device asks first.
 - Prices: set on the admin dashboard (tab "Send prices"), kept in the database, audit-logged; the `INNERNET_SEND_PRICES` variable is gone.
 - Selling: no listing fee. Readers pay the seller's own `INNERnetSplit` from the existing payout factory (97.5% seller, 2.5% INNERNET, enforced on the chain, any way of paying including a pasted hash); a payment to the raw wallet does not count. "Collect sales" creates the split if needed and releases it.
