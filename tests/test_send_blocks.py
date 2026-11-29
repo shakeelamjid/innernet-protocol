@@ -623,3 +623,28 @@ def test_the_store_never_takes_the_disks_reserve(tmp_path, monkeypatch):
         make(client, owner, plain=2000)
     monkeypatch.setattr(shutil, "disk_usage", lambda p: du(100 << 30, 0, 6 << 30))
     make(client, owner, plain=2000)
+
+
+def test_a_daily_time_slot_is_priced_and_checked(tmp_path, monkeypatch):
+    monkeypatch.delenv("INNERNET_SEND_ALL_RULES", raising=False)
+    monkeypatch.setenv("INNERNET_SEND_NETWORK", SEPOLIA)
+    client = TestClient(create_app(settings(tmp_path, split_factory={SEPOLIA: FACTORY}), rpc=FakeChain(), connect=lambda h, p, t: 3.0), base_url=ORIGIN)
+    q = lambda slot: client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 7 * 86400, "max_opens": 1, "extras": {"slot": slot}})   # noqa: E731
+    ok = q({"from": "09:00", "to": "17:00", "tz": 300}).json()
+    assert ok["micro"] == 1_000_000 and "Opens only between 09:00 and 17:00 each day" in ok["uses"]
+    assert q({"from": "22:00", "to": "06:00", "tz": 0}).status_code == 200                      # a window may run past midnight
+    for bad in ({"from": "09:00", "to": "09:00", "tz": 0}, {"from": "9am", "to": "17:00", "tz": 0}, {"from": "09:00", "to": "17:00", "tz": 2000}):
+        assert q(bad).status_code == 422
+
+
+def test_a_time_slot_holds_the_keeper_part_outside_its_hours(app):
+    client, a, tmp = app
+    owner, rx = Device(), Device()
+    m = (int(time.time()) // 60) % 1440
+    hhmm = lambda x: f"{(x % 1440) // 60:02d}:{x % 60:02d}"   # noqa: E731
+    shut, _ = make(client, owner, extras={"slot": {"from": hhmm(m + 120), "to": hhmm(m + 180), "tz": 0}})
+    got = open_(client, shut, rx)
+    assert got.status_code == 403 and "opens only between" in got.json()["detail"]
+    assert info(client, shut).json()["extras"]["slot"]["from"] == hhmm(m + 120)
+    shown, _ = make(client, owner, extras={"slot": {"from": hhmm(m - 60), "to": hhmm(m + 60), "tz": 0}})
+    assert open_(client, shown, rx).status_code == 200

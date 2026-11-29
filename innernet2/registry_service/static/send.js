@@ -36,6 +36,7 @@
     const named = lock() === 'named', collect = on('o-collect'), pay = on('o-pay'), e = {};
     if (on('o-viewonly')) e.view_only = 1;
     if (on('o-timer')) e.view_secs = Math.max(1, parseInt($('o-timer-min').value, 10) || 5) * 60;
+    if (on('o-slot') && $('o-slot-a').value && $('o-slot-b').value) e.slot = { from: $('o-slot-a').value, to: $('o-slot-b').value, tz: -new Date().getTimezoneOffset() };
     if (on('o-presence') && lock() === 'keys') e.presence = 1;
     if (on('o-card') && kind() === 'note') e.card = $('o-card-kind').value;
     if (on('o-alarm') && $('o-alarm-url').value.trim()) e.alarm_url = $('o-alarm-url').value.trim();
@@ -114,6 +115,7 @@
     if (o.extras) {
       if (o.extras.spread) out.push('Coded into ' + o.extras.spread + ' shards for ' + o.extras.spread + ' machines; any 4 rebuild it. ' + machinesNow() + ' Until then the keeper holds it.');
       if (o.extras.device) out.push('It opens only on a device you approve, after you match its 4-digit code with the receiver.');
+      if (o.extras.slot) out.push('It opens only between ' + o.extras.slot.from + ' and ' + o.extras.slot.to + ' each day, your time.');
       if (o.extras.view_only) out.push('Shown on screen only, with your name across it.');
       if (o.extras.view_secs) out.push('It leaves the screen ' + Math.round(o.extras.view_secs / 60) + ' minutes after opening.');
       if (o.extras.presence) out.push('It stays visible only while the holders are present.');
@@ -1387,12 +1389,26 @@
         } else if (h.file) pick(h.file);
         $('from').value = h.from || '';
         const c = content(), o = h.opts;
-        if (o && o.mode === 'sell' && lim.paid.on) {                      // selling: the sale form, with the price and wallet filled in
+        if (o && o.mode === 'seek' && QUICK[o.use]) {                      // asking others for something: that use's own form, filled in
+          const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
+          choose(o.use);
+          const r = document.querySelector('input[name=q-kind][value=' + (keep.kind === 'note' ? 'note' : 'file') + ']');
+          if (r) { r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); }
+          if (keep.file) pick(keep.file);
+          if ($('q-text')) { $('q-text').value = keep.text || ''; $('text').value = keep.text || ''; }
+          $('q-from').value = keep.from || '';
+          Object.keys(o.fields || {}).forEach(function (k) { if ($('q-' + k)) $('q-' + k).value = o.fields[k]; });
+          quickLive();
+        } else if (o && o.mode === 'sell' && lim.paid.on) {                      // selling: the sale form, with the price and wallet filled in
           const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
           choose('sell', true);
           if (keep.file) pick(keep.file);
           $('from').value = keep.from || '';
+          $('o-pay-mode').value = ['each', 'period', 'crowd'].indexOf(o.sale) >= 0 ? o.sale : 'each';
           $('o-pay-price').value = o.price; $('o-pay-to').value = o.to; $('o-pay-buyers').value = o.buyers;
+          if (o.sale === 'crowd') $('o-pay-target').value = o.target;
+          if (o.sale === 'period') { $('o-pay-period').value = 30; $('o-versions').checked = true; }
+          $('o-pay-mode').dispatchEvent(new Event('change', { bubbles: true }));
           tidy();
           if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
           requote();
@@ -1404,6 +1420,11 @@
           if (keepDays && keepDays !== 7) { const t = document.querySelector('input[name=term][value="' + keepDays + '"]'); if (t) t.checked = true; else pickTerm(keepDays); }
           if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
           if (o.until) { $('o-win-b').checked = true; $('o-until').value = o.until; }
+          if (o.checkin) { $('o-checkin').checked = true; $('o-every').value = o.checkin; }
+          if (o.slot) { $('o-slot').checked = true; $('o-slot-a').value = o.slot.from; $('o-slot-b').value = o.slot.to; }
+          if (o.device === 'any') { $('o-forward').checked = true; } else if (o.device === 'approve') { $('o-device').checked = true; }
+          if (o.screen) $('o-viewonly').checked = true;
+          if (o.timer) { $('o-timer').checked = true; $('o-timer-min').value = o.timer; }
           if (Array.isArray(o.keys) && o.keys.length >= 2) {                   // a group: a key each, opened only together
             document.querySelector('input[name=lock][value=keys]').checked = true;
             $('o-names').value = o.keys.join('\n'); $('o-all').checked = !o.need; if (o.need) $('o-need').value = o.need;

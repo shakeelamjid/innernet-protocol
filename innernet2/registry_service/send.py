@@ -81,7 +81,7 @@ ROOM_SEEN = 20                 # a location counts as present this long after it
 MORE = {"recipient": STD, "succession": ADV, "approver": ADV, "duress": ADV, "recovery": 0,
         "view_only": STD, "view_timer": STD, "presence": ADV, "card": STD, "summary": 0, "alarm": STD,
         "record": ADV, "witness": ADV, "origin": ADV, "name": STD, "chain": ADV, "qr": STD,
-        "seat": ADV, "version": STD, "device": STD, "node": ADV, "pay": 0}
+        "seat": ADV, "version": STD, "device": STD, "node": ADV, "pay": 0, "slot": STD}
 PRICES.update(MORE)
 CARDS = ("gift", "invite", "voucher", "letter")
 FLAGS = (("view_only", "Shown on screen only"), ("presence", "Visible only while all are present"), ("record", "Signed record"),
@@ -616,6 +616,12 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             else:
                 threading.Thread(target=go, daemon=True).start()
 
+    def in_slot(sl: dict, now: int) -> bool:
+        """Is the sender's local time of day inside the window? A window may run past midnight."""
+        m = ((now // 60) + int(sl["tz"])) % 1440
+        a = int(sl["from"][:2]) * 60 + int(sl["from"][3:]); b = int(sl["to"][:2]) * 60 + int(sl["to"][3:])
+        return a <= m < b if a < b else (m >= a or m < b)
+
     def more_check(d: dict, strict: bool) -> dict:
         """Everything beyond the basic rules: checked, priced, and prepared for storing."""
         Pm, lines, x, ex = prices(), [], {}, {}
@@ -656,6 +662,18 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             lines.append(("Card design", Pm["card"]))
         if e.get("pin_in_link"):
             ex["pin_in_link"] = 1
+        if e.get("slot"):                                   # opens only inside a daily time window, in the sender's time zone
+            sl = e["slot"] if isinstance(e["slot"], dict) else {}
+            hm = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+            a, b = str(sl.get("from", "")), str(sl.get("to", ""))
+            try:
+                tz = int(sl.get("tz", 0))
+            except (TypeError, ValueError):
+                raise HTTPException(422, "the time slot's time zone is minutes from UTC")
+            if not (hm.match(a) and hm.match(b)) or a == b or not -720 <= tz <= 840:
+                raise HTTPException(422, "a time slot is two different times, such as 09:00 and 17:00, and a time zone")
+            ex["slot"] = {"from": a, "to": b, "tz": tz}
+            lines.append((f"Opens only between {a} and {b} each day", Pm["slot"]))
         if e.get("spread"):
             try:
                 sp = int(e["spread"])
@@ -1012,7 +1030,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
 
     def more_rules(r: dict) -> dict:
         e = extras(r)
-        out = {"extras": {k: e[k] for k in ("view_only", "view_secs", "presence", "card", "record", "chain", "qr", "name", "device", "pin_tries", "strong_pin") if k in e},
+        out = {"extras": {k: e[k] for k in ("view_only", "view_secs", "presence", "card", "record", "chain", "qr", "name", "device", "pin_tries", "strong_pin", "slot") if k in e},
                "summary": r.get("summary"), "version": r.get("version", 1), "versions_left": r.get("versions_left", 0),
                "origin": e.get("origin") if r.get("origin_ok") else None, "origin_pending": e.get("origin") if not r.get("origin_ok") else None,
                "named": store.one("SELECT COUNT(*) AS n FROM send_recipients WHERE file=?", (r["id"],))["n"]}
@@ -1668,6 +1686,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(403, "this cannot be opened yet; the sender set a later opening time")
         if r["checkin_every"] > 0:
             raise HTTPException(403, "this is held while the sender keeps checking in")
+        sl = extras(r).get("slot")
+        if sl and not in_slot(sl, now):
+            raise HTTPException(403, f"this opens only between {sl['from']} and {sl['to']} (UTC{'+' if sl['tz'] >= 0 else '-'}{abs(sl['tz']) // 60}:{abs(sl['tz']) % 60:02d}) each day")
         if r["paused"]:
             raise HTTPException(403, "the sender has paused this; it cannot be opened until they resume it")
         device = b64u(unb64u(d.get("device_pub"), 65))

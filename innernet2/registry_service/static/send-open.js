@@ -88,10 +88,15 @@
     $('badges').textContent = badges.join(' · ');
     if (info.summary) { try { $('summary').textContent = (await C.openSmall(keys.preview, id, 'summary', info.summary)).text; $('summary').hidden = false; } catch (e) { /* no summary */ } }
     const leftOpens = info.max_opens > 1 && !info.holders ? ' ' + (info.max_opens - info.opens) + ' opening' + (info.max_opens - info.opens === 1 ? '' : 's') + ' left.' : '';
+    function slotText(sl) {
+      if (!sl) return '';
+      const z = 'UTC' + (sl.tz >= 0 ? '+' : '-') + Math.floor(Math.abs(sl.tz) / 60) + (Math.abs(sl.tz) % 60 ? ':' + String(Math.abs(sl.tz) % 60).padStart(2, '0') : '');
+      return ' It opens only between ' + sl.from + ' and ' + sl.to + ' (' + z + ') each day.';
+    }
     $('rules').textContent = (isNote ? 'A note, shown on this screen. ' : St.size(info.size) + '. ') +
       (info.max_opens === 1 ? 'It opens once and is then destroyed.' : info.max_opens ? '' : 'It opens any number of times until it ends.') +
       (info.forward || info.named || info.max_opens !== 1 ? '' : ' Only on the first device that opens it.') + (info.open_until ? ' The window closes ' + St.when(info.open_until) + '.' : '') +
-      ' Ends ' + St.when(info.expires_at) + '.' + leftOpens;
+      slotText((info.extras || {}).slot) + ' Ends ' + St.when(info.expires_at) + '.' + leftOpens;
     steps = St.steps($('six'), $('bar'), [
       { title: 'Link proved', text: 'This device showed it holds the link, without sending the link secret.' },
       { title: 'PIN proved', text: 'A proof made from the PIN is sent. The PIN itself is not.' },

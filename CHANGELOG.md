@@ -10,6 +10,7 @@
   - The keeper stores only a hash of the sign-in secret and an encrypted vault. It cannot open saved links, PINs or sender keys.
   - A balance (a number in the books, topped up by QR) pays for sends and automatic renewals. Refunds are asked for in the app and paid by hand from admin → Accounts.
   - "Your sends" is grouped (sales, collected, held, sent). The receiver sees the sender's username when the sender chooses to show it.
+- Daily time slot (`extras.slot`: from, to, time zone): the keeper releases its part only inside that window each day; the receiver page says so. Priced as Standard.
 - Tailored wizards: every use has its own short form, Everyday uses first (password, ID copy, quotation, HR letter, lab report, ask for documents, job applications, release at a set time, deliver after payment, proof, and every earlier use). The form shows the price as you type; "All settings" carries the answers into the full wizard.
 - Selling costs nothing upfront for up to 30 days and the free size; the share of each sale pays for it. Keeping it longer, or a bigger file, is priced as usual.
 - Ads with free sends: the ad network's code (pasted in admin → "Ads and storage") is served only from `INNERNET_SEND_AD_ORIGIN`, a separate host that answers nothing else, and framed by the app in a sandbox (no top navigation, no referrer). Never with paid sends or inside opened content.

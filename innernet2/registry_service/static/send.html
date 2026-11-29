@@ -239,6 +239,11 @@
                 <p>The window closes at a date and time. Unopened by then, it is destroyed.</p>
                 <div class="sub" data-for="o-win-b"><input id="o-until" class="field" type="datetime-local" aria-label="Closes at"></div>
               </div>
+              <div class="opt">
+                <label class="check"><input id="o-slot" type="checkbox"><span><strong>Only in a daily time slot</strong><b class="price" data-p="slot"></b></span></label>
+                <p>It opens only between two times of day, in your time zone. Outside them, link and PIN open nothing.</p>
+                <div class="sub inline" data-for="o-slot">from <input id="o-slot-a" class="field num" type="time" value="09:00" aria-label="From"> to <input id="o-slot-b" class="field num" type="time" value="17:00" aria-label="To"></div>
+              </div>
               <div class="addon">
                 <label class="check"><input id="o-checkin" type="checkbox"><span><strong>Release if I stop checking in</strong><b class="price" data-p="checkin"></b></span></label>
                 <p>The keeper holds its part while you check in from this browser. If you go silent, whoever holds the link and the PIN can open it.</p>
