@@ -4,6 +4,7 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- `INNERnetTermFactory` (`contracts/INNERnetTerms.sol`): a sales factory whose share the owner wallet can set at any time, for new sales only; a running sale keeps the contract and share it began with (hard cap 10%, not audited). The admin "Send prices" tab deploys it, shows the share in force and sets a new one, all signed in the operator's wallet. The keeper stores each sale's term; "Collect" creates that term's contract when needed.
 - Free size raised to 50 MB (daily free allowance per address 100 MB). A price no longer changes a send's level: selling costs nothing upfront.
 - Sales can go through their own factory (`INNERNET_SALE_FACTORY_BASE`, the same contract deployed with the sales share); each sale remembers its factory. Without it the payout factory is used.
 - The opened screen ends with "Send your own, free".

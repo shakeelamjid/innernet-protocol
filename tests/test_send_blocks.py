@@ -9,7 +9,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from fastapi.testclient import TestClient
 
-from innernet2.registry_service import send
+from innernet2.registry_service import chain as chain_mod, send
 from innernet2.registry_service.app import create_app
 from tests.test_registry_service import FEE_WALLET, ORIGIN, SEPOLIA, FakeChain, settings
 
@@ -499,3 +499,69 @@ def test_fair_use_a_report_a_takedown_a_new_sender_key_and_a_late_payment(tmp_pa
     assert client.post("/registry/api/admin/reports", json={"id": reps[0]["id"], "action": "takedown", "why": "stolen document"}, headers=H).status_code == 200
     gone = client.post(API + f"/files/{fid}/status", json=owner.sign("status", fid), headers=H).json()
     assert gone["state"] == "dead" and gone["reason"].startswith("taken down") and client.get("/registry/api/admin/reports").json()["reports"][0]["done"] == "takedown"
+
+
+class TermChain(PayChain):
+    """A sales factory whose share is set in terms (INNERnetTermFactory), as the keeper reads it."""
+    def __init__(self):
+        super().__init__()
+        self.terms = [(1_700_000_000, 500, "0x" + "fe" * 20)]      # (start, share in bps, fee wallet); the last one is in force
+        self.owner = "0x" + "0a" * 20
+
+    def __call__(self, url, method, params):
+        if method == "eth_call":
+            data = params[0]["data"]
+            sel, arg = data[2:10], data[10:]
+            word = lambda v: format(v, "064x")  # noqa: E731
+            index = len(self.terms) - 1
+            if sel == chain_mod.SEL_TERM_INDEX:
+                return "0x" + word(index)
+            if sel == chain_mod.SEL_TERM_COUNT:
+                return "0x" + word(len(self.terms))
+            if sel == chain_mod.SEL_TERM:
+                t = self.terms[int(arg, 16)]
+                return "0x" + word(t[0]) + word(t[1]) + word(int(t[2], 16))
+            if sel == chain_mod.SEL_OWNER:
+                return "0x" + word(int(self.owner, 16))
+            if sel == chain_mod.SEL_FEE_BPS:
+                return "0x" + word(self.terms[index][1])
+            if sel == chain_mod.SEL_FEE_RECIPIENT:
+                return "0x" + word(int(self.terms[index][2], 16))
+            if sel == chain_mod.SEL_PREDICT:                        # one contract per seller and term
+                return "0x" + word(int(hashlib.sha256(f"split{index}{arg[-40:]}".encode()).hexdigest()[:40], 16))
+        return super().__call__(url, method, params)
+
+
+def test_a_new_share_is_for_new_sales_and_a_running_sale_keeps_its_own(tmp_path, monkeypatch):
+    monkeypatch.setenv("INNERNET_SEND_ALL_RULES", "1")
+    monkeypatch.setenv("INNERNET_SEND_NETWORK", SEPOLIA)
+    chain = TermChain()
+    s = settings(tmp_path, split_factory={SEPOLIA: FACTORY}); s.sale_factory = {SEPOLIA: "0x" + "7e" * 20}   # noqa: E702
+    client = TestClient(create_app(s, rpc=chain, connect=lambda h, p, t: 3.0), base_url=ORIGIN)
+    sale = client.get(API + "/limits").json()["paid"]["sale"]
+    assert sale["fee_bps"] == 500 and sale["term"] == 0 and sale["owner"] == chain.owner and "next" not in sale
+    owner, r1, r2, r3 = Device(), Device(), Device(), Device()
+    wallet = "0x" + "5e" * 20
+    split = lambda i: "0x" + hashlib.sha256(f"split{i}{wallet[2:]}".encode()).hexdigest()[:40]   # noqa: E731
+    pay = {"mode": "each", "price": "2", "to": wallet, "buyers": 5}
+    old, _ = make(client, owner, keep=30 * 86400, max_opens=0, pay=pay)
+    who = lambda dev, fid: {"auth": send.b64u(b"A" * 32), "device_pub": dev.pub, **dev.sign("buy", fid)}   # noqa: E731
+    q1 = client.post(API + f"/files/{old}/buy", json=who(r1, old), headers=H).json()
+    assert q1["to"] == split(0) and q1["fee_bps"] == 500
+    # the owner sets 4%: in force at once, noticed by the keeper within a minute
+    real = time.time
+    chain.terms.append((int(real()), 400, "0x" + "fe" * 20))
+    monkeypatch.setattr(time, "time", lambda: real() + 61)
+    assert client.get(API + "/limits").json()["paid"]["sale"]["fee_bps"] == 400
+    new, _ = make(client, owner, keep=30 * 86400, max_opens=0, pay=pay)               # a new sale opens on the new share
+    q3 = client.post(API + f"/files/{new}/buy", json=who(r3, new), headers=H).json()
+    assert q3["to"] == split(1) and q3["fee_bps"] == 400 and split(1) != split(0)
+    q2 = client.post(API + f"/files/{old}/buy", json=who(r2, old), headers=H).json()  # the running sale keeps the share it began with
+    assert q2["to"] == split(0) and q2["fee_bps"] == 500
+    chain.pay(split(0), q2["micro"], 995); chain.pay(split(1), q3["micro"], 996)      # noqa: E702
+    assert client.post(API + f"/files/{old}/buy/check", json=who(r2, old), headers=H).json()["access"] is True
+    assert client.post(API + f"/files/{new}/buy/check", json=who(r3, new), headers=H).json()["access"] is True
+    st_old = client.post(API + f"/files/{old}/status", json=owner.sign("status", old), headers=H).json()["paylock"]
+    st_new = client.post(API + f"/files/{new}/status", json=owner.sign("status", new), headers=H).json()["paylock"]
+    assert (st_old["term"], st_old["fee_bps"], st_old["to"]) == (0, 500, split(0))
+    assert (st_new["term"], st_new["fee_bps"], st_new["to"]) == (1, 400, split(1))

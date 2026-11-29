@@ -482,6 +482,18 @@ def test_payout_page_matches_compiled_contracts():
     assert chain.SEL_SPLIT_OF == fac_ids["splitOf(address)"]
     served = json.loads((root / "innernet2/registry_service/static/split-factory.json").read_text())
     assert served["bytecode"] == art["contracts"]["INNERnetSplitFactory"]["bytecode"]
+    # the sales factory whose share is set in terms: what the admin page deploys and calls, and what the keeper reads
+    term_ids = art["contracts"]["INNERnetTermFactory"]["methodIdentifiers"]
+    served = json.loads((root / "innernet2/registry_service/static/term-factory.json").read_text())
+    assert served["bytecode"] == art["contracts"]["INNERnetTermFactory"]["bytecode"]
+    wjs = (root / "innernet2/registry_service/static/wallet.js").read_text()
+    wsel = dict(re.findall(r"(\w+): '([0-9a-f]{8})'", wjs.split("const SEL = {")[1].split("};")[0]))
+    assert wsel["createAt"] == term_ids["createAt(uint256,address)"] and wsel["publish"] == term_ids["publish(uint16,address)"]
+    assert wsel["create"] == term_ids["create(address)"] == fac_ids["create(address)"] and wsel["splitOf"] == term_ids["splitOf(address)"]
+    assert wsel["release"] == split_ids["release(address)"]
+    assert chain.SEL_TERM_INDEX == term_ids["termIndex()"] and chain.SEL_TERM_COUNT == term_ids["termCount()"]
+    assert chain.SEL_TERM == term_ids["term(uint256)"] and chain.SEL_OWNER == term_ids["owner()"]
+    assert chain.SEL_PREDICT == term_ids["predict(address)"] and chain.SEL_FEE_BPS == term_ids["feeBps()"] and chain.SEL_FEE_RECIPIENT == term_ids["feeRecipient()"]
 
 
 def test_contract_artifact_is_reproducible(tmp_path):
@@ -495,7 +507,7 @@ def test_contract_artifact_is_reproducible(tmp_path):
     work = tmp_path / "c"
     (work / "test").mkdir(parents=True)
     (work / "build").mkdir()
-    for name in ("INNERnetSplit.sol", "build.js", "test/MockTokens.sol"):
+    for name in ("INNERnetSplit.sol", "INNERnetTerms.sol", "build.js", "test/MockTokens.sol"):
         sh.copy(root / name, work / name)
     (work / "node_modules").symlink_to((root / "node_modules").resolve())
     subprocess.run([node, str(work / "build.js"), str(work)], check=True, capture_output=True)

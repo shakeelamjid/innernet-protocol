@@ -464,7 +464,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     sale_settings = dataclasses.replace(settings, split_factory={**settings.split_factory, **getattr(settings, "sale_factory", {})})
 
     def sale_terms() -> dict | None:
-        """The payout factory's fixed share and fee wallet (read from the chain, kept an hour)."""
+        """The sales factory's share and fee wallet now, and which term that is if it has terms (read from the chain, kept one minute)."""
         if rpc is None or network not in USDC:
             return None
         hit = sale_cache.get("terms")
@@ -472,19 +472,27 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             return hit[1]
         try:
             terms = chain_mod.factory_terms(sale_settings, network, rpc)
+            if terms:
+                sched = chain_mod.term_schedule(sale_settings, network, rpc)
+                if sched:
+                    terms.update(term=sched["index"], start=sched["start"], owner=sched["owner"])
         except Exception:  # noqa: BLE001
             return hit[1] if hit else None
         if terms:
-            sale_cache["terms"] = (time.time() + 3600, terms)
+            sale_cache["terms"] = (time.time() + 60, terms)
         return terms
 
     def sale_public() -> dict | None:
         t = sale_terms()
-        return t and {"fee_bps": t["fee_bps"], "factory": t["factory"], "fee_to": t["fee_to"], "usdc": USDC[network],
-                      "chain_id": CHAIN_IDS[network]}
+        if not t:
+            return None
+        out = {"fee_bps": t["fee_bps"], "factory": t["factory"], "fee_to": t["fee_to"], "usdc": USDC[network], "chain_id": CHAIN_IDS[network]}
+        if "term" in t:                                     # the share is set in terms: new sends take the one in force
+            out.update(term=t["term"], start=t["start"], owner=t["owner"])
+        return out
 
     def seller_split(wallet: str) -> str:
-        key = "split:" + wallet.lower()
+        key = f"split:{(sale_terms() or {}).get('term')}:{wallet.lower()}"      # one contract per seller and term
         if key in sale_cache:
             return sale_cache[key]
         try:
@@ -767,7 +775,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 raise HTTPException(422, "that is INNERNET's fee wallet. Give your own wallet")
             if strict:                                      # readers pay the seller's split: the share is enforced on the chain
                 pay["wallet"], pay["fee_bps"] = pay["to"], terms["fee_bps"]
-                pay["factory"] = terms["factory"]            # kept with the send: its sales stay collectable if the factory is changed later
+                pay["factory"] = terms["factory"]            # kept with the send: this job keeps the contract and share it began with
+                if terms.get("term") is not None:
+                    pay["term"] = terms["term"]
                 pay["to"] = seller_split(pay["wallet"])
             try:
                 pay["buyers"], pay["period"] = int(pl.get("buyers") or 1), int(pl.get("period_days") or 0) * DAY
@@ -915,7 +925,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             p = json.loads(r["pay"])
             paid = store.one("SELECT COALESCE(SUM(amount),0) AS a, COUNT(DISTINCT device) AS n FROM send_access WHERE file=?", (r["id"],))
             out["paylock"] = {"mode": p["mode"], "price": usdc(p["price"]), "to": p["to"], "wallet": p.get("wallet", p["to"]),
-                              "fee_bps": p.get("fee_bps", 0), "factory": p.get("factory"), "buyers": p["buyers"], "sold": paid["n"],
+                              "fee_bps": p.get("fee_bps", 0), "factory": p.get("factory"), "term": p.get("term"), "buyers": p["buyers"], "sold": paid["n"],
                           "period_days": p.get("period", 0) // DAY, "target": usdc(p["target"]) if p.get("target") else None,
                           "raised": usdc(paid["a"]), "network": NETWORK_NAMES.get(network, network)}
         if r.get("parent"):

@@ -47,6 +47,10 @@ SEL_FEE_RECIPIENT = "46904840"  # feeRecipient()
 SEL_FEE_BPS = "24a9d853"        # feeBps()
 SEL_SPLIT_OF = "41890891"       # splitOf(address)
 SEL_PREDICT = "901b96e7"        # predict(address)
+SEL_TERM_INDEX = "20a9b20c"     # termIndex()        (INNERnetTermFactory)
+SEL_TERM_COUNT = "0f85e0d3"     # termCount()
+SEL_TERM = "e665db90"           # term(uint256) -> start, feeBps, feeRecipient
+SEL_OWNER = "8da5cb5b"          # owner()
 
 
 def _call(rpc: Rpc, url: str, to: str, selector: str, arg: str | None = None) -> int:
@@ -89,6 +93,24 @@ def factory_terms(settings: Settings, network: str, rpc: Rpc = http_rpc) -> dict
         return None
     return {"factory": factory, "fee_bps": _call(rpc, url, factory, SEL_FEE_BPS),
             "fee_to": "0x" + format(_call(rpc, url, factory, SEL_FEE_RECIPIENT), "040x")}
+
+
+def term_schedule(settings: Settings, network: str, rpc: Rpc = http_rpc) -> dict | None:
+    """For a factory whose share is set in terms: which term is in force, since when, and the owner.
+    None for a fixed factory (it has no terms) or when the chain cannot be read."""
+    factory, url = settings.split_factory.get(network), settings.rpc.get(network)
+    if not factory or not url:
+        return None
+    try:
+        index, count = _call(rpc, url, factory, SEL_TERM_INDEX), _call(rpc, url, factory, SEL_TERM_COUNT)
+        if not 1 <= count <= 10 ** 6 or index != count - 1:
+            return None
+        out = rpc(url, "eth_call", [{"to": factory, "data": "0x" + SEL_TERM + format(index, "064x")}, "latest"])
+        if not isinstance(out, str) or len(out) < 2 + 3 * 64:
+            return None
+        return {"index": index, "start": int(out[2:66], 16), "owner": "0x" + format(_call(rpc, url, factory, SEL_OWNER), "040x")}
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def payout_check(settings: Settings, network: str, address: str, rpc: Rpc = http_rpc) -> tuple[bool, str]:

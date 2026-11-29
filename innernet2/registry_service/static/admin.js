@@ -330,12 +330,59 @@
 
   // ---- INNERNET Send prices ----
   let sheet = null;
+  // ---- the share of each sale, set in terms on the chain by the owner's wallet ----
+  const ADDR = /^0x[0-9a-fA-F]{40}$/;
+  function day(ts) { return new Date(ts * 1000).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }); }
+  function tsay(t, bad) { const m = $('pt-msg'); m.textContent = t; m.classList.toggle('bad', !!bad); }
+  let saleNow = null;
+  function drawTerms(sale) {
+    saleNow = sale;
+    const terms = !!sale && sale.term !== undefined && sale.term !== null;
+    $('p-terms').hidden = !terms; $('p-deploy').hidden = !sale; $('p-deploy').open = !!sale && !terms;
+    if (!terms) return;
+    $('pt-now').textContent = 'Share now: ' + (sale.fee_bps / 100) + '% to INNERNET, ' + (100 - sale.fee_bps / 100) + '% to the seller, since ' + day(sale.start) +
+      ' (setting number ' + (sale.term + 1) + '). Owner wallet: ' + sale.owner + '.';
+    if (!$('pt-to').value) $('pt-to').value = sale.fee_to;
+  }
+  function bps(id) { const v = Number($(id).value); if (!(v >= 0 && v <= 10) || $(id).value === '') throw new Error('The share is a number from 0 to 10.'); return Math.round(v * 100); }
+  async function asOwner() {
+    const W = window.InnernetWallet, acct = await W.connect(saleNow.chain_id);
+    if (acct.toLowerCase() !== saleNow.owner.toLowerCase()) throw new Error('Connect the owner wallet ' + saleNow.owner + '. This one is ' + acct + '.');
+    return acct;
+  }
+  $('pt-publish').addEventListener('click', async function () {
+    const W = window.InnernetWallet;
+    try {
+      const share = bps('pt-pct'), to = $('pt-to').value.trim();
+      if (!ADDR.test(to)) throw new Error('The fee wallet is an address: 0x and 40 characters.');
+      const acct = await asOwner();
+      tsay('Confirm in your wallet…');
+      await W.waitReceipt(await W.request('eth_sendTransaction', [{ from: acct, to: saleNow.factory, data: '0x' + W.SEL.publish + W.num(share) + W.pad(to) }]));
+      tsay('Set: ' + (share / 100) + '% for new sales from now. It shows here and to sellers within a minute.');
+    } catch (err) { tsay(W.friendly(err), true); }
+  });
+  $('pd-deploy').addEventListener('click', async function () {
+    const W = window.InnernetWallet;
+    try {
+      const share = bps('pd-pct'), to = $('pd-to').value.trim();
+      if (!ADDR.test(to)) throw new Error('The fee wallet is an address: 0x and 40 characters.');
+      const acct = await W.connect(saleNow.chain_id);
+      const art = await (await fetch(I.BASE + '/static/term-factory.json')).json();
+      tsay('Confirm in your wallet…');
+      const r = await W.waitReceipt(await W.request('eth_sendTransaction', [{ from: acct, data: art.bytecode + W.pad(to) + W.num(share) }]));
+      if (!r || !r.contractAddress) throw new Error('The deployment was not confirmed. Check your wallet and try again.');
+      tsay('Sales factory deployed at ' + r.contractAddress + ', owned by ' + acct + '. In Coolify set INNERNET_SALE_FACTORY_' + (saleNow.chain_id === 8453 ? 'BASE' : 'BASE_SEPOLIA') + '=' + r.contractAddress + ' on the registry and redeploy.');
+    } catch (err) { tsay(W.friendly(err), true); }
+  });
+
   function drawPrices(o) {
     sheet = o;
     const sale = o.sale;
     $('p-sale').textContent = sale
-      ? 'Each reader pays the seller\'s own split contract, made by the payout factory ' + sale.factory + '. It sends ' + (100 - sale.fee_bps / 100) + '% to the seller and ' + (sale.fee_bps / 100) + '% to INNERNET (' + sale.fee_to + '). The share is fixed in the factory on the chain, so it cannot be changed here; to change it, deploy the factory again with the new share and set INNERNET_SALE_FACTORY_BASE. Nothing is charged upfront for selling.'
+      ? 'Each reader pays the seller\'s own split contract, made by the sales factory ' + sale.factory + '. It sends ' + (100 - sale.fee_bps / 100) + '% to the seller and ' + (sale.fee_bps / 100) + '% to INNERNET (' + sale.fee_to + '), split on the chain. Nothing is charged upfront for selling.' +
+        (sale.term === undefined || sale.term === null ? ' This factory\'s share is fixed. To be able to change it, set up a factory with adjustable terms below.' : '')
       : 'Selling is off: no payout contract factory is set for this network, or the chain could not be read just now.';
+    drawTerms(sale);
     const box = $('p-groups'); box.textContent = '';
     o.groups.forEach(function (g) {
       box.append(el('h3', 'price-h', g.title));

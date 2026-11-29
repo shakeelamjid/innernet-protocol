@@ -115,3 +115,81 @@ def test_registry_reads_contract_over_rpc(env):
     s.fee_bps = 100
     ok, why = chain.payout_check(s, "eip155:84532", split_addr, rpc)
     assert not ok and "fee share" in why
+
+
+# ---- INNERnetTermFactory: the owner sets the share at any time; work already begun keeps its own ----
+
+@pytest.fixture
+def terms():
+    w3 = Web3(EthereumTesterProvider())
+    owner, fee_wallet, seller, other, stranger = w3.eth.accounts[:5]
+    f = deploy(w3, "INNERnetTermFactory", fee_wallet, 500, sender=owner)
+    usdc = deploy(w3, "MockUSDC")
+    return w3, f, usdc, dict(owner=owner, fee=fee_wallet, seller=seller, other=other, stranger=stranger)
+
+
+def test_the_first_term_starts_at_once_and_answers_like_the_fixed_factory(terms):
+    w3, f, usdc, a = terms
+    assert f.functions.owner().call() == a["owner"] and f.functions.termCount().call() == 1 and f.functions.termIndex().call() == 0
+    assert f.functions.feeBps().call() == 500 and f.functions.feeRecipient().call() == a["fee"]
+    predicted = f.functions.predict(a["seller"]).call()
+    assert predicted == f.functions.predictAt(0, a["seller"]).call()
+    f.functions.create(a["seller"]).transact({"from": a["stranger"]})               # anyone may create it
+    assert f.functions.splitOf(a["seller"]).call() == predicted and f.functions.isSplit(predicted).call() is True
+    split = at(w3, "INNERnetSplit", predicted)
+    assert split.functions.feeBps().call() == 500 and split.functions.provider().call() == a["seller"]
+    usdc.functions.mint(predicted, 20_000_000).transact()
+    split.functions.release(usdc.address).transact({"from": a["stranger"]})
+    assert usdc.functions.balanceOf(a["seller"]).call() == 19_000_000 and usdc.functions.balanceOf(a["fee"]).call() == 1_000_000
+    with pytest.raises(Exception):
+        f.functions.create(a["seller"]).transact()                                  # one per receiver and term
+
+
+def test_only_the_owner_sets_a_share_and_never_over_the_cap(terms):
+    w3, f, usdc, a = terms
+    with pytest.raises(Exception):
+        f.functions.publish(400, a["fee"]).transact({"from": a["stranger"]})        # only the owner
+    with pytest.raises(Exception):
+        f.functions.publish(1001, a["fee"]).transact({"from": a["owner"]})          # over the 10% cap
+    with pytest.raises(Exception):
+        f.functions.publish(400, "0x" + "00" * 20).transact({"from": a["owner"]})
+    with pytest.raises(Exception):
+        f.functions.term(1).call()
+    assert f.functions.termCount().call() == 1 and f.functions.feeBps().call() == 500
+    f.functions.publish(1000, a["fee"]).transact({"from": a["owner"]})              # exactly the cap is allowed
+    assert f.functions.feeBps().call() == 1000
+
+
+def test_a_new_share_is_for_new_work_only_and_old_contracts_never_change(terms):
+    w3, f, usdc, a = terms
+    old = f.functions.predict(a["seller"]).call()
+    f.functions.publish(300, a["other"]).transact({"from": a["owner"]})             # in force at once, no waiting
+    assert f.functions.termCount().call() == 2 and f.functions.termIndex().call() == 1
+    assert f.functions.feeBps().call() == 300 and f.functions.feeRecipient().call() == a["other"]
+    assert tuple(f.functions.term(0).call())[1:] == (500, a["fee"]) and tuple(f.functions.term(1).call())[1:] == (300, a["other"])
+    new = f.functions.predict(a["seller"]).call()
+    assert new != old and new == f.functions.predictAt(1, a["seller"]).call() and old == f.functions.predictAt(0, a["seller"]).call()
+    f.functions.create(a["seller"]).transact()
+    f.functions.createAt(0, a["seller"]).transact({"from": a["stranger"]})          # the contract of an earlier term can always be created, to collect from it
+    assert f.functions.splitAt(0, a["seller"]).call() == old and f.functions.splitAt(1, a["seller"]).call() == new
+    usdc.functions.mint(old, 10_000_000).transact(); usdc.functions.mint(new, 10_000_000).transact()   # noqa: E702
+    at(w3, "INNERnetSplit", old).functions.release(usdc.address).transact()
+    at(w3, "INNERnetSplit", new).functions.release(usdc.address).transact()
+    assert usdc.functions.balanceOf(a["seller"]).call() == 9_500_000 + 9_700_000    # each payment split at the share its job began with
+    assert usdc.functions.balanceOf(a["fee"]).call() == 500_000 and usdc.functions.balanceOf(a["other"]).call() == 300_000
+    f.functions.publish(500, a["fee"]).transact({"from": a["owner"]})               # the same share again is still a new term with its own contracts
+    assert f.functions.predict(a["seller"]).call() not in (old, new)
+
+
+def test_ownership_moves_in_two_steps(terms):
+    w3, f, usdc, a = terms
+    f.functions.proposeOwner(a["other"]).transact({"from": a["owner"]})
+    with pytest.raises(Exception):
+        f.functions.acceptOwner().transact({"from": a["stranger"]})
+    assert f.functions.owner().call() == a["owner"]
+    f.functions.acceptOwner().transact({"from": a["other"]})
+    assert f.functions.owner().call() == a["other"]
+    with pytest.raises(Exception):
+        f.functions.publish(100, a["fee"]).transact({"from": a["owner"]})           # the old owner has no power left
+    f.functions.publish(100, a["fee"]).transact({"from": a["other"]})
+    assert f.functions.feeBps().call() == 100

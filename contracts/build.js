@@ -1,7 +1,7 @@
 const solc = require('solc'); const fs = require('fs'); const path = require('path');
 const root = path.resolve(process.argv[2] || __dirname);
 const sources = {};
-for (const f of ['INNERnetSplit.sol', 'test/MockTokens.sol']) sources[f] = { content: fs.readFileSync(path.join(root, f), 'utf8') };
+for (const f of ['INNERnetSplit.sol', 'INNERnetTerms.sol', 'test/MockTokens.sol']) sources[f] = { content: fs.readFileSync(path.join(root, f), 'utf8') };
 const input = { language: 'Solidity', sources, settings: { optimizer: { enabled: true, runs: 200 }, evmVersion: 'shanghai',
   outputSelection: { '*': { '*': ['abi', 'evm.bytecode.object', 'evm.deployedBytecode.object', 'evm.methodIdentifiers'] } } } };
 const out = JSON.parse(solc.compile(JSON.stringify(input)));

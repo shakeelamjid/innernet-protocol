@@ -141,7 +141,7 @@
       const take = mode === 'crowd' ? Number($('o-pay-target').value) || 0 : price * n;
       $('o-pay-fee').textContent = !sale ? 'Selling is not available on this keeper right now.' :
         (mode === 'crowd' ? 'Target ' + take.toFixed(2) + ' USDC.' : price.toFixed(2) + ' USDC × up to ' + n + ' readers = up to ' + take.toFixed(2) + ' USDC.') +
-        ' Selling costs nothing upfront. Each reader pays your own sales contract, which sends ' + (100 - cut) + '% to your wallet and ' + cut + '% to INNERNET, split on the chain. You keep ' + (take * (1 - cut / 100)).toFixed(2) + ' USDC of that.';
+        ' Selling costs nothing upfront. Each reader pays your own sales contract, which sends ' + (100 - cut) + '% to your wallet and ' + cut + '% to INNERNET, split on the chain. You keep ' + (take * (1 - cut / 100)).toFixed(2) + ' USDC of that.' + (sale.term !== undefined ? ' This share is fixed for the life of this sale; a later change applies to new sales only.' : '');
     })();
     (function () {
       const pq = !(on('o-collect') && $('o-audience').value === 'owner');
@@ -799,9 +799,15 @@
         if (s.paylock) moreText += s.paylock.mode === 'crowd' ? ' Raised ' + St.usdc(s.paylock.raised) + ' of ' + St.usdc(s.paylock.target) + ' USDC.' : ' Sold to ' + s.paylock.sold + ' of ' + s.paylock.buyers + '; ' + St.usdc(s.paylock.raised) + ' USDC paid' + (s.paylock.fee_bps ? ' by readers.' : ' to you.');
         if (s.paylock && s.paylock.fee_bps && lim.paid.sale) {
           moreText += ' Readers pay your sales contract ' + s.paylock.to + ': ' + (100 - s.paylock.fee_bps / 100) + '% is yours.';
+          if (s.paylock.term !== null && s.paylock.term !== undefined) moreText += ' That share is fixed for this sale.';
           tool('Collect sales to your wallet', async function () {
             const sale = lim.paid.sale, W = window.InnernetWallet;
             const acct = await W.connect(sale.chain_id);
+            if (s.paylock.term !== null && s.paylock.term !== undefined) {     // this sale's contract belongs to the term it began in
+              const n = await W.collectTerms(s.paylock.factory, acct, s.paylock.wallet, [{ to: s.paylock.to, term: s.paylock.term }], sale.usdc, function (t) { state.textContent = t; });
+              state.textContent = n ? 'Collected: ' + (100 - s.paylock.fee_bps / 100) + '% of the sales so far went to ' + s.paylock.wallet + ', ' + (s.paylock.fee_bps / 100) + '% to INNERNET.' : 'Nothing is waiting to be collected.';
+              return;
+            }
             const split = await W.findOrCreate(s.paylock.factory || sale.factory, acct, s.paylock.wallet, function (t) { state.textContent = t; });
             state.textContent = 'Confirm the collection in your wallet…';
             const hash = await W.request('eth_sendTransaction', [{ from: acct, to: split, data: '0x' + W.SEL.release + W.pad(sale.usdc) }]);

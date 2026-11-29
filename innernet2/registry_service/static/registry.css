@@ -586,3 +586,9 @@ details.senderkey.private .actions { margin-top: 10px; display: flex; gap: 8px; 
 .resume .actions { margin-top: 10px; }
 .own { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
 .own p { margin: 0; flex: 1 1 260px; color: var(--dim); font-size: .92rem; }
+.term-form { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px 14px; margin: 12px 0; }
+.term-form .label { display: grid; gap: 6px; }
+.term-deploy { margin-top: 14px; border: 1px solid var(--border); padding: 12px 14px; }
+.term-deploy summary { cursor: pointer; }
+@media (max-width: 760px) { .term-form { grid-template-columns: 1fr; } }
+.term-form .field { width: 100%; box-sizing: border-box; }
