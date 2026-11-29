@@ -334,7 +334,7 @@
     sheet = o;
     const sale = o.sale;
     $('p-sale').textContent = sale
-      ? 'Each reader pays the seller\'s own split contract, made by the payout factory ' + sale.factory + '. It sends ' + (100 - sale.fee_bps / 100) + '% to the seller and ' + (sale.fee_bps / 100) + '% to INNERNET (' + sale.fee_to + '). The share is fixed in the factory on the chain, so it cannot be changed here; nothing is charged upfront. Storage machines receive none of it.'
+      ? 'Each reader pays the seller\'s own split contract, made by the payout factory ' + sale.factory + '. It sends ' + (100 - sale.fee_bps / 100) + '% to the seller and ' + (sale.fee_bps / 100) + '% to INNERNET (' + sale.fee_to + '). The share is fixed in the factory on the chain, so it cannot be changed here; to change it, deploy the factory again with the new share and set INNERNET_SALE_FACTORY_BASE. Nothing is charged upfront for selling.'
       : 'Selling is off: no payout contract factory is set for this network, or the chain could not be read just now.';
     const box = $('p-groups'); box.textContent = '';
     o.groups.forEach(function (g) {

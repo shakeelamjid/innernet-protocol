@@ -31,6 +31,7 @@ class Settings:
     fee_payto: dict = field(default_factory=dict)       # caip2 -> fee wallet
     rpc: dict = field(default_factory=dict)             # caip2 -> JSON-RPC URL
     split_factory: dict = field(default_factory=dict)  # caip2 -> INNERNETSplitFactory address
+    sale_factory: dict = field(default_factory=dict)   # caip2 -> the factory INNERNET Send sales go through (its own share); falls back to split_factory
     walletconnect_project_id: str = ""                 # public WalletConnect (Reown) project id: phone wallets
     origin: str = "https://innernetcorp.com"
     rp_id: str = "innernetcorp.com"
@@ -74,6 +75,12 @@ class Settings:
                 if not _EVM.match(addr):
                     raise SystemExit(f"{var} is not an EVM address")
                 s.split_factory[net] = addr
+        for var, net in (("INNERNET_SALE_FACTORY_BASE_SEPOLIA", "eip155:84532"), ("INNERNET_SALE_FACTORY_BASE", "eip155:8453")):
+            addr = _env(var)
+            if addr:
+                if not _EVM.match(addr):
+                    raise SystemExit(f"{var} is not an EVM address")
+                s.sale_factory[net] = addr
         s.walletconnect_project_id = _env("INNERNET_WALLETCONNECT_PROJECT_ID")
         if s.walletconnect_project_id and not re.fullmatch(r"[0-9a-f]{32}", s.walletconnect_project_id):
             raise SystemExit("INNERNET_WALLETCONNECT_PROJECT_ID must be the 32-character project id from Reown")

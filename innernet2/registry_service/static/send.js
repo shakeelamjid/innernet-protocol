@@ -141,7 +141,7 @@
       const take = mode === 'crowd' ? Number($('o-pay-target').value) || 0 : price * n;
       $('o-pay-fee').textContent = !sale ? 'Selling is not available on this keeper right now.' :
         (mode === 'crowd' ? 'Target ' + take.toFixed(2) + ' USDC.' : price.toFixed(2) + ' USDC × up to ' + n + ' readers = up to ' + take.toFixed(2) + ' USDC.') +
-        ' Nothing to pay upfront for selling. Each reader pays your own sales contract, which sends ' + (100 - cut) + '% to your wallet and ' + cut + '% to INNERNET, split on the chain. You keep ' + (take * (1 - cut / 100)).toFixed(2) + ' USDC of that. Storage machines receive none of it.';
+        ' Selling costs nothing upfront. Each reader pays your own sales contract, which sends ' + (100 - cut) + '% to your wallet and ' + cut + '% to INNERNET, split on the chain. You keep ' + (take * (1 - cut / 100)).toFixed(2) + ' USDC of that.';
     })();
     (function () {
       const pq = !(on('o-collect') && $('o-audience').value === 'owner');
@@ -184,7 +184,7 @@
     ['succession', 'Pass it down a line', 'First person has a week; if they do not claim it, it goes to the next.'],
     ['board', 'Company secret with approvers', 'Named approvers release it; they never see it. An alarm tells you.'],
     ['glass', 'Break-glass credentials', 'Opens once, visible for five minutes, with an alarm and a signed record.'],
-    ['sell', 'Sell a file or report', 'Each reader pays before it opens: 97.5% goes to your wallet.'],
+    ['sell', 'Sell a file or report', 'Each reader pays before it opens. Nothing to pay for selling upfront.'],
     ['crowd', 'Funded release', 'It opens for everyone once a total has been paid to you.'],
     ['feed', 'Paid updates', 'Readers pay per period; you post new versions on the same link.'],
     ['vote', 'Vote or survey', 'People answer without names. Answers open together at closing.'],
@@ -212,7 +212,7 @@
     vote: ['collect', 'Run a vote or a survey', 'People answer without names. The answers stay closed until closing time, then open together.', 'What are you asking?', 'The question, and anything voters should know.'],
     swap: ['collect', 'Exchange with someone', 'Two people each add something. Neither sees the other\u2019s until both are in.', 'What is this exchange about?', 'A line both sides will see.'],
     sign: ['collect', 'Get a document signed', 'Each party opens the document, signs it with their own key, and everyone can check every signature.', 'The document to be signed', 'Paste the text, or switch to a file.'],
-    sell: ['sell', 'Sell a file or a report', 'Set a price and your wallet. The reader pays, it opens, and 97.5% goes to your wallet on the chain.'],
+    sell: ['sell', 'Sell a file or a report', 'Set a price and your wallet. The reader pays and it opens. A small share of each sale is the only selling fee.'],
     crowd: ['sell', 'Funded release', 'It opens for everyone once a total has been paid to your wallet.'],
     feed: ['sell', 'Paid updates', 'Readers pay per period. You post new versions behind the same link.'] };
   let using = null;
@@ -802,7 +802,7 @@
           tool('Collect sales to your wallet', async function () {
             const sale = lim.paid.sale, W = window.InnernetWallet;
             const acct = await W.connect(sale.chain_id);
-            const split = await W.findOrCreate(sale.factory, acct, s.paylock.wallet, function (t) { state.textContent = t; });
+            const split = await W.findOrCreate(s.paylock.factory || sale.factory, acct, s.paylock.wallet, function (t) { state.textContent = t; });
             state.textContent = 'Confirm the collection in your wallet…';
             const hash = await W.request('eth_sendTransaction', [{ from: acct, to: split, data: '0x' + W.SEL.release + W.pad(sale.usdc) }]);
             state.textContent = 'Collecting…'; await W.waitReceipt(hash);

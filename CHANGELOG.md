@@ -4,6 +4,9 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- Free size raised to 50 MB (daily free allowance per address 100 MB). A price no longer changes a send's level: selling costs nothing upfront.
+- Sales can go through their own factory (`INNERNET_SALE_FACTORY_BASE`, the same contract deployed with the sales share); each sale remembers its factory. Without it the payout factory is used.
+- The opened screen ends with "Send your own, free".
 - Three levels replace the per-feature price list: Free (free size, one opening, 7 days), Standard (1 USDC: 30 days, own rules), Advanced (5 USDC: several people, approvals, collecting, proof). Keeping beyond 30 days: 0.02 USDC per GB per month, least 0.10 a month. Four numbers on the admin "Send prices" tab; renewals cost the keeping rate on the day of renewal.
 - A payment made in time is found by the keeper itself, even with the sender's page closed; the browser keeps a paid send until it is stored and finishes it on return (3 days to finish).
 - The sender key can be replaced (`POST /files/{id}/rekey`); the old one stops working.

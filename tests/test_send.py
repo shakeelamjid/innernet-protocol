@@ -265,7 +265,7 @@ def test_the_free_send_is_one_file_or_note_opened_once_with_no_settings(tmp_path
     a = create_app(settings(tmp_path), rpc=FakeChain(), connect=lambda h, p, t: 3.0)      # no receiving address on Base
     client = TestClient(a, base_url=ORIGIN)
     lim = client.get(API + "/limits").json()
-    assert lim["tier"] == "free" and lim["max_bytes"] == 10 << 20 and lim["free_keep"] == 7 * 86400 and not lim["paid"]["on"]
+    assert lim["tier"] == "free" and lim["max_bytes"] == 50 << 20 and lim["free_keep"] == 7 * 86400 and not lim["paid"]["on"]
     owner, rx, other = Device(), Device(), Device()
     base = {"size": 100, "parts": 1, "auth_hash": hashlib.sha256(b"A" * 32).hexdigest(),
             "pin_tag": "aa" * 32, "owner_pub": owner.pub, "keeper_share": send.b64u(b"S" * 32),
@@ -275,7 +275,7 @@ def test_the_free_send_is_one_file_or_note_opened_once_with_no_settings(tmp_path
                  {"reply": True}, {"open_after": int(time.time()) + 86400}):
         r = new(**paid)
         assert r.status_code == 402 and "not switched on" in r.text, (paid, r.text)
-    assert new(size=(11 << 20) + 3 * send.TAG, parts=3).status_code == 413            # over 10 MB
+    assert new(size=(51 << 20) + 13 * send.TAG, parts=13).status_code == 413          # over 50 MB
     r = new(kind="note")
     fid = r.json()["id"]
     assert r.json()["pay"] is None and r.json()["lines"] == []

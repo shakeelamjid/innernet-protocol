@@ -584,3 +584,5 @@ details.senderkey.private .actions { margin-top: 10px; display: flex; gap: 8px; 
 .resume h3 { margin: 0 0 6px; font-size: 1rem; }
 .resume p { margin: 4px 0; color: var(--dim); }
 .resume .actions { margin-top: 10px; }
+.own { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.own p { margin: 0; flex: 1 1 260px; color: var(--dim); font-size: .92rem; }

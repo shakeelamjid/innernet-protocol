@@ -17,7 +17,7 @@ When a rule ends a file, the keeper share and the sealed bytes are deleted; link
 
 These rules control what the keeper releases. A person who has opened a file can keep what they saw.
 
-Two tiers. Free: one file up to 10 MB or one note, link and PIN, one opening on the first device, then
+Two tiers. Free: one file up to 50 MB or one note, link and PIN, one opening on the first device, then
 destroyed (or after 7 days unopened); no settings. Anything added to that (size, life, openings, passing
 on, an opening date, a read receipt, a reply, taking it back) is priced, and the whole price is paid
 before the upload, in USDC on Base, to the operator's public address. The amount carries a few random
@@ -77,9 +77,9 @@ RELEASE_DELAY = 86400          # a missed check-in can still be made good for th
 ROOM_HOLD = 120                # once enough keys are in, the sealed keys stay available this long for every place to fetch
 ROOM_SEEN = 20                 # a location counts as present this long after it last asked
 MORE = {"recipient": STD, "succession": ADV, "approver": ADV, "duress": ADV, "recovery": 0,
-        "view_only": STD, "view_timer": STD, "presence": ADV, "card": STD, "summary": STD, "alarm": STD,
+        "view_only": STD, "view_timer": STD, "presence": ADV, "card": STD, "summary": 0, "alarm": STD,
         "record": ADV, "witness": ADV, "origin": ADV, "name": STD, "chain": ADV, "qr": STD,
-        "seat": ADV, "version": STD, "device": STD, "node": ADV, "pay": STD}
+        "seat": ADV, "version": STD, "device": STD, "node": ADV, "pay": 0}
 PRICES.update(MORE)
 CARDS = ("gift", "invite", "voucher", "letter")
 FLAGS = (("view_only", "Shown on screen only"), ("presence", "Visible only while all are present"), ("record", "Signed record"),
@@ -274,7 +274,7 @@ def price_lines(*, plain: int, keep: int, opens: int, forward: bool, open_after:
     P, lines = prices(), []
     pkg, cost = term_price(math.ceil(keep / DAY), plain, P, free_bytes)
     if cost:
-        lines.append((f"Storage plan: up to {('10 MB', '100 MB', '1 GB')[size_row(plain, free_bytes)]}, {pkg} days", cost))
+        lines.append((f"Storage plan: up to {(f'{free_bytes >> 20} MB', '100 MB', '1 GB')[size_row(plain, free_bytes)]}, {pkg} days", cost))
     if opens == 0:
         lines.append(("Any number of openings", P["unlimited"]))
     elif opens > 1:
@@ -339,7 +339,7 @@ def limits() -> dict:
             return max(0.0, float(os.environ.get(name, default)))
         except ValueError:
             return default
-    return {"max_bytes": int(num("INNERNET_SEND_MAX_MB", 10) * (1 << 20)),
+    return {"max_bytes": int(num("INNERNET_SEND_MAX_MB", 50) * (1 << 20)),
             "paid_max_bytes": int(num("INNERNET_SEND_PAID_MAX_MB", 1024) * (1 << 20)),
             "paid_max_keep": int(num("INNERNET_SEND_PAID_MAX_DAYS", 365) * 86400),
             "all_rules": os.environ.get("INNERNET_SEND_ALL_RULES", "0") == "1",
@@ -347,7 +347,7 @@ def limits() -> dict:
             "total_bytes": int(num("INNERNET_SEND_TOTAL_GB", 10) * (1 << 30)),
             "per_ip_day": int(num("INNERNET_SEND_PER_IP_DAY", 30)),
             "free_per_day": int(num("INNERNET_SEND_FREE_PER_DAY", 5)),              # free sends a day from one address
-            "free_mb_day": int(num("INNERNET_SEND_FREE_MB_DAY", 50)) * (1 << 20),    # free bytes a day from one address
+            "free_mb_day": int(num("INNERNET_SEND_FREE_MB_DAY", 100)) * (1 << 20),    # free bytes a day from one address
             "free_gb_day": int(num("INNERNET_SEND_FREE_GB_DAY", 20) * (1 << 30)),    # free bytes a day, everyone together
             "on": os.environ.get("INNERNET_SEND", "1") == "1"}
 
@@ -459,6 +459,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         return None
     from . import chain as chain_mod
     sale_cache: dict = {}
+    import dataclasses
+    # Sales go through their own factory when one is set (the same contract, deployed with the sales share), else the payout factory.
+    sale_settings = dataclasses.replace(settings, split_factory={**settings.split_factory, **getattr(settings, "sale_factory", {})})
 
     def sale_terms() -> dict | None:
         """The payout factory's fixed share and fee wallet (read from the chain, kept an hour)."""
@@ -468,7 +471,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         if hit and hit[0] > time.time():
             return hit[1]
         try:
-            terms = chain_mod.factory_terms(settings, network, rpc)
+            terms = chain_mod.factory_terms(sale_settings, network, rpc)
         except Exception:  # noqa: BLE001
             return hit[1] if hit else None
         if terms:
@@ -485,7 +488,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         if key in sale_cache:
             return sale_cache[key]
         try:
-            split = chain_mod.predict_split(settings, network, wallet, rpc)
+            split = chain_mod.predict_split(sale_settings, network, wallet, rpc)
         except Exception:  # noqa: BLE001
             split = None
         if not split or not ADDRESS.match(split):
@@ -764,6 +767,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 raise HTTPException(422, "that is INNERNET's fee wallet. Give your own wallet")
             if strict:                                      # readers pay the seller's split: the share is enforced on the chain
                 pay["wallet"], pay["fee_bps"] = pay["to"], terms["fee_bps"]
+                pay["factory"] = terms["factory"]            # kept with the send: its sales stay collectable if the factory is changed later
                 pay["to"] = seller_split(pay["wallet"])
             try:
                 pay["buyers"], pay["period"] = int(pl.get("buyers") or 1), int(pl.get("period_days") or 0) * DAY
@@ -911,7 +915,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             p = json.loads(r["pay"])
             paid = store.one("SELECT COALESCE(SUM(amount),0) AS a, COUNT(DISTINCT device) AS n FROM send_access WHERE file=?", (r["id"],))
             out["paylock"] = {"mode": p["mode"], "price": usdc(p["price"]), "to": p["to"], "wallet": p.get("wallet", p["to"]),
-                              "fee_bps": p.get("fee_bps", 0), "buyers": p["buyers"], "sold": paid["n"],
+                              "fee_bps": p.get("fee_bps", 0), "factory": p.get("factory"), "buyers": p["buyers"], "sold": paid["n"],
                           "period_days": p.get("period", 0) // DAY, "target": usdc(p["target"]) if p.get("target") else None,
                           "raised": usdc(paid["a"]), "network": NETWORK_NAMES.get(network, network)}
         if r.get("parent"):
@@ -988,7 +992,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(413, f"the largest file is {most >> 20} MB")
         if o["total"] and not payto:
             raise HTTPException(402, "paid options are not switched on on this registry yet; the free send is one file "
-                                     "up to 10 MB or one note, opened once")
+                                     f"up to {lim['max_bytes'] >> 20} MB or one note, opened once")
         return o
 
     async def body(request: Request, most: int = 16384) -> dict:

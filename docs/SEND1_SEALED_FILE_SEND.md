@@ -26,17 +26,11 @@ The file is cut into 4 MiB parts, each sealed with AES-256-GCM. The part number 
 
 ## Free, the storage plan, and add-ons
 
-- **Free:** one file up to 10 MB, or one note up to 500 words (shown on screen, not downloaded). Link and PIN, one opening on the first device that proves both, then destroyed; destroyed after 7 days if unopened. The sender sees that it was opened, not when.
-- **Storage plan:** one price for a size and a period, paid before the upload (USDC):
-
-  | | 7 days | 30 days | 90 days | 1 year |
-  |---|---|---|---|---|
-  | Up to 10 MB | free | 0.50 | 1.25 | 4 |
-  | Up to 100 MB | 0.50 | 1.50 | 4 | 12 |
-  | Up to 1 GB | 2 | 5 | 12 | 40 |
-
-- **Renewal:** before the end, the sender pays the plan price for a further period, which is added to the end date; add-ons carry over. A paid send whose time ends is locked (nobody can open it) for 3 days, during which it can still be renewed, then destroyed. A free send is destroyed at its end.
-- **Add-ons**, paid once: a key per person 0.25 each; release if the sender stops checking in 1.00; not before a date 0.10; not after a date 0.10; each opening after the first 0.05, any number 0.50; more than one device 0.10; read receipt with time 0.05; one sealed reply 0.10; take it back 0.10.
+- **Free:** one file up to 50 MB, or one note up to 500 words (shown on screen, not downloaded). Link and PIN, one opening on the first device that proves both, then destroyed; destroyed after 7 days if unopened. The sender sees that it was opened, not when. A fair-use allowance limits free sends per day, per address and for the whole keeper.
+- **Levels**, paid before the upload (USDC): **Standard 1** (up to 1 GB, 30 days, the sender's own rules for who opens it and when) and **Advanced 5** (several people, approvals, collecting, proof). No add-on has a price of its own; each one only says which level a send needs.
+- **Keeping longer than 30 days:** 0.02 per GB per month, least 0.10 a month. Renewal costs this rate on the day of renewal and is added to the end date. A paid send whose time ends is locked (nobody can open it) for 3 days, during which it can still be renewed, then destroyed.
+- **Selling:** a price does not change the level and nothing is charged for selling upfront. Each buyer pays the seller's own split contract; its share (5% when the sales factory is deployed with that share) goes to INNERNET on the chain.
+- **Who is paid:** every fee above is split half to the machines that served the send and half to INNERNET. Until sealed parts are placed on machines there is nobody to pay the machine half to, and INNERNET keeps it.
 - **Key lock (a key per person):** the link secret is split with Shamir's scheme (GF(2^8)) in the sender's browser into N keys (2 to 20), K of which rebuild it; the sender chooses K (all by default). There is one link; its fragment carries the holders' names, K and a room secret. No PIN in this mode: the PIN the key schedule needs is derived from the secret.
 - **Opening with keys:** each holder opens the link (at most N places at once) and adds their own key, or several keys are added on one screen. A key leaves the device sealed under the room secret; the keeper holds the hash of each sealed key from the start, so it can check a key is the right person's without reading it. A key counts only while its place stays open. When K keys are in within one 10-minute window, the keeper hands the sealed keys to every place that added one (for 2 minutes); each place unseals them, rebuilds the link secret and opens. One opening is the holders together: each of their places releases once.
 - **Check-in release:** the keeper refuses to release its part while the sender checks in (signed with the device key) within each period. After a missed check-in the sender has 24 more hours; then the send is released to whoever holds the link and PIN (or the keys) and cannot be held again.
@@ -110,7 +104,7 @@ Browser requests carry the header `X-Innernet: 1`. Signed requests are ECDSA P-2
 
 ## Today and next
 
-- **Today (free burner):** the registry is the one keeper and stores the sealed bytes: up to 10 MB, up to 7 days (`INNERNET_SEND_MAX_MB`, `INNERNET_SEND_MAX_DAYS`, `INNERNET_SEND_TOTAL_GB`, `INNERNET_SEND_PER_IP_DAY`, `INNERNET_SEND=0` switches it off). One keeper means the registry is trusted to follow the rules; it still cannot open a file.
+- **Today (free burner):** the registry is the one keeper and stores the sealed bytes: up to 50 MB, up to 7 days (`INNERNET_SEND_MAX_MB`, `INNERNET_SEND_MAX_DAYS`, `INNERNET_SEND_TOTAL_GB`, `INNERNET_SEND_PER_IP_DAY`, `INNERNET_SEND=0` switches it off). One keeper means the registry is trusted to follow the rules; it still cannot open a file.
 - **Next:** the keeper share is split over several independent keeper machines and the sealed pieces go to storage providers (STO-1), paid in USDC, so no single operator can break a rule. The client and the link format do not change.
 - **Later:** sealing to a known receiver's key (contacts), and passing a file on with the sender's permission.
 

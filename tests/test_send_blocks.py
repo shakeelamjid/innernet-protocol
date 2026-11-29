@@ -239,7 +239,7 @@ def test_every_block_has_a_price(tmp_path, monkeypatch):
                    "origin": "example.com", "name": "my-name", "chain": 1, "qr": 1, "recovery": 1, "versions": 2, "spread": 8}}).json()
     got = {l["label"]: l["usdc"] for l in q["lines"]}
     assert got == {"Advanced send: several people, approvals, collecting or proof": "5.000000"} and q["micro"] == 5_000_000   # everything at once is still one price
-    assert len(q["uses"]) == 21 and "Spread on 8 machines (any 4 rebuild it)" in q["uses"] and "Payment before opening" in q["uses"]
+    assert len(q["uses"]) == 19 and "Spread on 8 machines (any 4 rebuild it)" in q["uses"] and "Payment before opening" not in q["uses"]   # a price costs nothing upfront
     one = lambda **kw: client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, **kw}).json()["micro"]   # noqa: E731
     assert one() == 1_000_000 and one(recipients=3) == 1_000_000 and one(extras={"qr": 1, "view_only": 1}) == 1_000_000      # Standard
     assert one(pay={"mode": "each", "price": "10", "to": "0x" + "5e" * 20, "buyers": 2}) == 1_000_000                         # selling: Standard
@@ -408,7 +408,14 @@ def test_a_seller_is_paid_through_their_split_and_nothing_is_charged_upfront(tmp
     lim = client.get(API + "/limits").json()["paid"]
     assert lim["sale"]["fee_bps"] == 250 and lim["sale"]["factory"] == FACTORY
     q = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, "pay": pay}).json()
-    assert q["micro"] == 1_000_000 and len(q["lines"]) == 1               # selling is a Standard send: nothing else upfront
+    assert q["micro"] == 1_000_000 and len(q["lines"]) == 1               # 30 days is a Standard send; the price adds nothing
+    week = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 7 * 86400, "pay": pay, "summary": send.b64u(b"s")}).json()
+    assert week["micro"] == 0                                             # a price does not change the level: a small 7-day sale lists free
+    (tmp_path / "c").mkdir()
+    sale = "0x" + "5a" * 20                                               # sales can have their own factory (the same contract, another share)
+    s3 = settings(tmp_path / "c", split_factory={SEPOLIA: FACTORY}); s3.sale_factory = {SEPOLIA: sale}
+    c3 = TestClient(create_app(s3, rpc=FakeChain(), connect=lambda h, p, t: 3.0), base_url=ORIGIN)
+    assert c3.get(API + "/limits").json()["paid"]["sale"]["factory"] == sale
     for ours in (lim["to"], FEE_WALLET):                                   # INNERNET's addresses cannot be a seller's wallet
         r = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, "pay": {**pay, "to": ours}})
         assert r.status_code == 422 and ("INNERNET" in r.text), r.text

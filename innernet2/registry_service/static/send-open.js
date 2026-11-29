@@ -139,7 +139,7 @@
       try {
         const d = await who();
         buying = await (await St.api('POST', '/files/' + id + '/buy', Object.assign({ auth: C.b64u(keys.auth), device_pub: d.pub, amount: crowd ? $('buy-amount').value : undefined }, await C.signRequest(d.device, 'buy', id)))).json();
-        $('buy-exact').textContent = buying.amount; $('buy-to').textContent = buying.to; $('buy-net').textContent = buying.network_name; if (buying.fee_bps) $('buy-split').textContent = 'The address above is the sender\'s own sales contract: it sends ' + (100 - buying.fee_bps / 100) + '% to the sender and ' + (buying.fee_bps / 100) + '% to INNERNET, split on the chain. Storage machines receive none of it. Keep this page open until the payment is seen on the chain.';
+        $('buy-exact').textContent = buying.amount; $('buy-to').textContent = buying.to; $('buy-net').textContent = buying.network_name; if (buying.fee_bps) $('buy-split').textContent = 'The address above is the sender\'s own sales contract: it sends ' + (100 - buying.fee_bps / 100) + '% to the sender and ' + (buying.fee_bps / 100) + '% to INNERNET, split on the chain. Keep this page open until the payment is seen on the chain.';
         $('buy-how').hidden = false; $('buy-wallet').hidden = !window.ethereum; $('buy-go').hidden = true; St.payWays($('buy-qr'), $('buy-open'), buying);
         $('buy-msg').textContent = 'Waiting for the payment…';
         watchPay();
