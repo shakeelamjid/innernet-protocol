@@ -1404,6 +1404,10 @@
           if (keepDays && keepDays !== 7) { const t = document.querySelector('input[name=term][value="' + keepDays + '"]'); if (t) t.checked = true; else pickTerm(keepDays); }
           if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
           if (o.until) { $('o-win-b').checked = true; $('o-until').value = o.until; }
+          if (Array.isArray(o.keys) && o.keys.length >= 2) {                   // a group: a key each, opened only together
+            document.querySelector('input[name=lock][value=keys]').checked = true;
+            $('o-names').value = o.keys.join('\n'); $('o-all').checked = !o.need; if (o.need) $('o-need').value = o.need;
+          }
           if (o.open && !who.length) { document.querySelector('input[name=lock][value=open]').checked = true; $('o-open-ok').checked = !!o.openOk; }
           if (o.opens > 1 && !who.length) { $('o-many').checked = true; $('o-any').checked = false; $('o-opens').value = o.opens; }
           tidy();
