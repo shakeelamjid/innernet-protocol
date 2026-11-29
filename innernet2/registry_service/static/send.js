@@ -130,10 +130,14 @@
     out.push('With your sender key you can pause, change, renew or delete it at any time.');
     return out;
   }
+  function plainOpen() {                                // a link that opens with no PIN, chosen for its own sake (not a sale, a form or a printed seal)
+    return lock() === 'open' && !$('o-collect').checked && !$('o-pay').checked && !$('o-qr').checked;
+  }
   function tidy() {                                      // show an add-on's inputs only while it is on
     document.querySelectorAll('.sub[data-for]').forEach(function (d) { d.hidden = !$(d.dataset.for).checked; });
     document.querySelectorAll('.addon:not(.lock)').forEach(function (a) { a.classList.toggle('on', a.querySelector('input[type=checkbox]').checked); });
     $('named-box').hidden = lock() !== 'named';
+    $('open-ok-box').hidden = !plainOpen();
     $('o-pay-target-box').hidden = $('o-pay-mode').value !== 'crowd'; $('o-pay-period-box').hidden = $('o-pay-mode').value !== 'period';
     $('o-pay-price-l').textContent = $('o-pay-mode').value === 'crowd' ? 'at least, per person' : $('o-pay-mode').value === 'period' ? 'per reader, per period' : 'per reader';
     (function () {
@@ -427,6 +431,7 @@
     if (location.hash !== '#new') location.hash = '#new'; else view('new');
   }
   function recipe(name) {
+    $('o-open-ok').checked = false;
     const now = Math.floor(Date.now() / 1000);
     function lockIs(v) { document.querySelector('input[name=lock][value=' + v + ']').checked = true; }
     function tick() { Array.prototype.forEach.call(arguments, function (id) { $(id).checked = true; }); }
@@ -451,7 +456,7 @@
     if (name === 'crowd') { pickTerm(30); lockIs('open'); tick('o-pay', 'o-summary'); $('o-pay-mode').value = 'crowd'; }
     if (name === 'feed') { pickTerm(365); lockIs('open'); tick('o-pay', 'o-versions', 'o-summary'); $('o-pay-mode').value = 'period'; $('o-versions-n').value = 12; }
     if (name === 'seal') { pickTerm(365); lockIs('open'); tick('o-qr', 'o-record', 'o-origin', 'o-viewonly'); }
-    if (name === 'first') { lockIs('open'); }
+    if (name === 'first') { lockIs('open'); $('o-open-ok').checked = true; }
     if (name === 'sign') { pickTerm(90); lockIs('open'); tick('o-collect', 'o-record', 'o-sign'); $('o-audience').value = 'all'; $('o-anon').checked = false; $('o-attach').checked = false; $('o-seats').value = 2; $('o-reveal').value = 0; $('o-fields').value = 'Full name\nTitle or company'; }
     if (name === 'custody') { pickTerm(90); tick('o-chain', 'o-record', 'o-receipt'); }
     if ($('o-collect').checked) {                          // the preset's questions become the form
@@ -1203,6 +1208,7 @@
       if (at >= 1 && on('o-pay') && !/^0x[0-9a-fA-F]{40}$/.test($('o-pay-to').value.trim())) return say('msg', 'Add your receiving address for the payment lock (0x and 40 characters).', true), false;
       if (at >= 1 && on('o-pay') && [lim.paid.to, (lim.paid.sale || {}).fee_to].filter(Boolean).map(function (x) { return x.toLowerCase(); }).indexOf($('o-pay-to').value.trim().toLowerCase()) >= 0) return say('msg', 'That is INNERNET\'s own address. Readers pay the address you give here, so give your own wallet.', true), false;
       if (at >= 1 && lock() === 'named' && lines('o-rnames', 20).length < 1) return say('msg', 'Name at least one person who gets a PIN.', true), false;
+      if (plainOpen() && !$('o-open-ok').checked) return say('msg', 'This link opens without a PIN. Tick \u201cI understand\u201d under Lock to confirm, or choose a PIN.', true), false;
       if (quoted.error) return say('msg', quoted.error, true), false;
       say('msg', ''); return true;
     }
@@ -1362,6 +1368,7 @@
       if (c.kind === 'note' && (c.words > 500 || c.size > lim.note_bytes)) return say('msg', c.size > lim.note_bytes ? 'A note is at most ' + Math.round(lim.note_bytes / 1024) + ' KB. For a bigger page, send it as a file.' : 'A note is at most 500 words.', true);
       if ($('o-split').checked && names().length < 2) return say('msg', 'Split custody needs at least 2 names.', true);
       if (!$('from').value.trim()) return say('msg', 'Add your name, so the receiver knows who it is from.', true);
+      if (plainOpen() && !$('o-open-ok').checked) return say('msg', 'This link opens without a PIN. Tick \u201cI understand\u201d under Lock to confirm, or choose a PIN.', true);
       if (quoted.error) return say('msg', quoted.error, true);
       busy = true; $('go').disabled = true;
       send(c, allOpts()).then(function (r) { say('msg', ''); showDone(r); })
@@ -1380,14 +1387,29 @@
         } else if (h.file) pick(h.file);
         $('from').value = h.from || '';
         const c = content(), o = h.opts;
-        if (o && lim.paid.on) {                                            // chose to make it stronger: set those rules, show the price
-          if (o.receipt) $('o-receipt').checked = true;
-          if (o.who) { document.querySelector('input[name=lock][value=named]').checked = true; $('o-rnames').value = o.who; }
-          if (o.keep30) { const t = document.querySelector('input[name=term][value="30"]'); if (t) t.checked = true; else pickTerm(30); }
-          if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
+        if (o && o.mode === 'sell' && lim.paid.on) {                      // selling: the sale form, with the price and wallet filled in
+          const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
+          choose('sell', true);
+          if (keep.file) pick(keep.file);
+          $('from').value = keep.from || '';
+          $('o-pay-price').value = o.price; $('o-pay-to').value = o.to; $('o-pay-buyers').value = o.buyers;
           tidy();
           if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
           requote();
+        } else if (o && lim.paid.on) {                                     // chose more than the free send: set those rules, show the price
+          if (o.receipt) $('o-receipt').checked = true;
+          const who = Array.isArray(o.who) ? o.who : o.who ? [o.who] : [];
+          if (who.length) { document.querySelector('input[name=lock][value=named]').checked = true; $('o-rnames').value = who.join('\n'); }
+          const keepDays = o.keep || (o.keep30 ? 30 : 0);
+          if (keepDays && keepDays !== 7) { const t = document.querySelector('input[name=term][value="' + keepDays + '"]'); if (t) t.checked = true; else pickTerm(keepDays); }
+          if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
+          if (o.until) { $('o-win-b').checked = true; $('o-until').value = o.until; }
+          if (o.open && !who.length) { document.querySelector('input[name=lock][value=open]').checked = true; $('o-open-ok').checked = !!o.openOk; }
+          if (o.opens > 1 && !who.length) { $('o-many').checked = true; $('o-any').checked = false; $('o-opens').value = o.opens; }
+          tidy();
+          if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
+          if (o.free) { await quoteNow(); if (!quoted.micro && !quoted.error) $('form').requestSubmit(); }
+          else requote();
         } else if (c && c.size && c.size <= lim.max_bytes && $('from').value.trim()) $('wz-free').click();   // free size: seal and send at once
       }
     }
