@@ -30,9 +30,10 @@
   const BASE = location.pathname.replace(/\/send(\/(o|n|s)\/[A-Za-z0-9-]+)?\/?$/, '');
   async function api(method, path, body, headers) {
     const h = Object.assign({ 'X-Innernet': '1' }, headers || {});
+    const withAccount = !!h['X-Acct']; delete h['X-Acct'];      // the account cookie goes only where a call asks for it
     let payload = body;
     if (body && !(body instanceof Uint8Array)) { h['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
-    const r = await fetch(BASE + '/send/api' + path, { method: method, headers: h, body: payload, credentials: 'omit', cache: 'no-store' });
+    const r = await fetch(BASE + '/send/api' + path, { method: method, headers: h, body: payload, credentials: withAccount ? 'same-origin' : 'omit', cache: 'no-store' });
     if (!r.ok) {
       let why = 'The server answered ' + r.status + '.';
       try { const j = await r.json(); if (j && j.detail) why = String(j.detail); } catch (e) { /* not JSON */ }

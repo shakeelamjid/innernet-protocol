@@ -302,6 +302,68 @@
     });
   }
 
+  // ---- ads with free sends, and the space sends may take ----
+  function gb(n) { return (n / 1073741824).toFixed(n < 10737418240 ? 2 : 0) + ' GB'; }
+  async function loadAds() {
+    const d = await I.api('/api/admin/ads'), a = d.ads, sp = d.space;
+    $('ad-origin').textContent = a.origin
+      ? 'Ads are served from ' + a.origin + ', a separate address. The box cannot see the app\'s pages, links, PINs or files. Ads never show on paid sends or inside opened content.'
+      : 'Ads are off until a separate address is set: add a subdomain such as ads.innernetcorp.com to the registry in Coolify, then set INNERNET_SEND_AD_ORIGIN to it (https://…) and redeploy.';
+    $('ad-code').value = a.code; $('ad-on').checked = a.on; $('ad-on').disabled = !a.origin;
+    const sel = $('ad-size'); sel.textContent = '';
+    a.sizes.forEach(function (z) { const o = el('option', null, z.replace('x', ' × ') + ' px'); o.value = z; sel.append(o); });
+    sel.value = a.w + 'x' + a.h;
+    $('ad-count').textContent = '300 × 250 fits every phone; wider boxes are cut on small screens. Shown ' + a.shown.toLocaleString() + ' times so far. Clicks and earnings are counted by your ad network.';
+    $('space-line').textContent = sp.total
+      ? 'Sends hold ' + gb(sp.used) + '. Room for ' + gb(sp.room) + ' more: the smaller of the configured total (' + gb(sp.configured) +
+        ') and the disk\'s free space (' + gb(sp.free) + ') less a reserve of ' + gb(sp.reserve) + ' that is never used.'
+      : 'Sends hold ' + gb(sp.used) + ' of the configured ' + gb(sp.configured) + '.';
+  }
+  $('ad-save').addEventListener('click', async function () {
+    try {
+      const d = await I.api('/api/admin/ads', { code: $('ad-code').value, on: $('ad-on').checked, size: $('ad-size').value });
+      $('ad-msg').textContent = d.ads.on ? 'Saved. Ads show with free sends from now.' : 'Saved. Ads are off.'; await loadAds();
+    } catch (e) { $('ad-msg').textContent = e.message; }
+  });
+
+  // ---- accounts: people and companies, balances, refund requests ----
+  function money(x) { const t = String(x); return t.indexOf('.') < 0 ? t + '.00' : t.replace(/0+$/, '').replace(/\.(\d)?$/, function (m, d) { return '.' + (d || '0') + '0'; }); }
+  async function loadAccounts(d) {
+    d = d || await I.api('/api/admin/accounts');
+    const k = d.kinds || {};
+    const n = function (x, one, many) { return (x || 0) + ' ' + (x === 1 ? one : many); };
+    $('ac-sum').textContent = n(k.person, 'person', 'people') + ', ' + n(k.company, 'company', 'companies') + ', ' + n(k.member, 'company member', 'company members') + '. Balances held: ' +
+      money(d.held) + ' USDC (topped up ' + money(d.topped_up) + ', spent ' + money(d.spent) + '). This is money people paid in and have not used; refunds are paid by you, by hand.';
+    const tb = $('ac-rows'); tb.textContent = '';
+    d.accounts.forEach(function (a) {
+      const tr = el('tr');
+      td(tr, a.shown); td(tr, a.kind === 'company' ? (a.verified ? 'company, verified' : 'company, not verified') : a.kind);
+      td(tr, money(a.balance) + ' USDC'); td(tr, a.kind === 'company' ? String(a.members) : ''); td(tr, when(a.created), 'dim'); td(tr, a.status);
+      tb.append(tr);
+    });
+    if (!d.accounts.length) { const tr = el('tr'); const c = el('td', 'dim', 'No accounts yet.'); c.colSpan = 6; tr.append(c); tb.append(tr); }
+    const rb = $('rf-rows'); rb.textContent = '';
+    d.refunds.forEach(function (r) {
+      const tr = el('tr');
+      td(tr, when(r.ts), 'dim'); td(tr, (r.kind === 'company' ? '' : '@') + r.name); td(tr, money(r.usdc) + ' USDC'); td(tr, r.note || ''); td(tr, money(r.balance) + ' USDC');
+      const act = el('td');
+      if (r.state === 'asked') {
+        const tx = el('input', 'field mono'); tx.placeholder = 'Transaction hash (0x…), optional'; tx.size = 22;
+        const paid = el('button', 'btn btn-light', 'Mark paid'), no = el('button', 'btn', 'Refuse');
+        paid.type = no.type = 'button';
+        paid.addEventListener('click', function () { done(r.id, 'paid', tx.value.trim()); });
+        no.addEventListener('click', function () { done(r.id, 'refuse', ''); });
+        act.append(tx, paid, no);
+      } else act.textContent = r.state + (r.tx ? ' ' + short(r.tx) : '');
+      tr.append(act); rb.append(tr);
+    });
+    if (!d.refunds.length) { const tr = el('tr'); const c = el('td', 'dim', 'No refund requests.'); c.colSpan = 6; tr.append(c); rb.append(tr); }
+  }
+  async function done(id, action, tx) {
+    try { await loadAccounts(await I.api('/api/admin/refunds', { id: id, action: action, tx: tx })); say('rf-msg', action === 'paid' ? 'Marked paid. The amount is taken off their balance.' : 'Refused. Their balance is unchanged.'); }
+    catch (e) { say('rf-msg', e.message, true); }
+  }
+
   // ---- reports about sends ----
   async function loadReports() {
     const d = await I.api('/api/admin/reports'), tb = $('reports'); tb.textContent = '';
@@ -446,7 +508,7 @@
 
   // ---- tabs ----
   let current = 'waiting';
-  const LOAD = { waiting: loadSummary, machines: loadMachines, owners: loadOwners, setups: loadSetups, prices: loadPrices, reports: loadReports, admins: loadAdmins, audit: loadAudit };
+  const LOAD = { waiting: loadSummary, machines: loadMachines, owners: loadOwners, setups: loadSetups, prices: loadPrices, reports: loadReports, accounts: function () { return loadAccounts(); }, ads: loadAds, admins: loadAdmins, audit: loadAudit };
   function tab(name) {
     current = name;
     document.querySelectorAll('[role=tab]').forEach(function (t) { t.setAttribute('aria-selected', String(t.getAttribute('data-tab') === name)); });

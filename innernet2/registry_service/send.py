@@ -39,6 +39,8 @@ import os
 import random
 import re
 import secrets
+import shutil
+import threading
 import time
 
 from cryptography.exceptions import InvalidSignature
@@ -102,6 +104,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS send_free (k TEXT PRIMARY KEY, n INTEGER NOT NULL, bytes INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS send_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT NOT NULL, reason TEXT NOT NULL, contact TEXT NOT NULL, ts INTEGER NOT NULL, done TEXT);
 CREATE TABLE IF NOT EXISTS send_prices (k TEXT PRIMARY KEY, micro INTEGER NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS send_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS send_files (
   id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
   expires_at INTEGER NOT NULL, die_at INTEGER NOT NULL, half_life INTEGER NOT NULL DEFAULT 0,
@@ -140,7 +143,8 @@ ADDED = {"short": "TEXT", "kind": "TEXT NOT NULL DEFAULT 'file'", "open_after": 
          "next_share": "TEXT", "next_meta": "TEXT", "next_size": "INTEGER NOT NULL DEFAULT 0", "next_parts": "INTEGER NOT NULL DEFAULT 0",
          "next_got": "INTEGER NOT NULL DEFAULT 0", "next_upload": "TEXT",
          "paused": "INTEGER NOT NULL DEFAULT 0", "spread": "INTEGER NOT NULL DEFAULT 0", "local": "INTEGER NOT NULL DEFAULT 1", "pack": "TEXT", "room_hash": "TEXT", "seat_hashes": "TEXT", "room_until": "INTEGER NOT NULL DEFAULT 0", "checkin_every": "INTEGER NOT NULL DEFAULT 0", "checkin_due": "INTEGER NOT NULL DEFAULT 0",
-         "ext_price": "INTEGER NOT NULL DEFAULT 0", "ext_keep": "INTEGER NOT NULL DEFAULT 0", "ext_by": "INTEGER NOT NULL DEFAULT 0"}
+         "ext_price": "INTEGER NOT NULL DEFAULT 0", "ext_keep": "INTEGER NOT NULL DEFAULT 0", "ext_by": "INTEGER NOT NULL DEFAULT 0",
+         "account": "INTEGER", "show_acct": "INTEGER NOT NULL DEFAULT 0", "auto_renew": "INTEGER NOT NULL DEFAULT 0", "renew_note": "INTEGER NOT NULL DEFAULT 0"}
 
 
 def migrate(store) -> None:
@@ -415,6 +419,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     if machines is None and signer is not None:
         machines = network_machines(store, settings, P, signer)
 
+    acc = None                                              # accounts, set at the end of registration
+    acc_tick = {"at": 0}
+
     def bump(k: str, n: int = 1) -> None:
         store.x("INSERT INTO send_totals(k, n) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET n=n+excluded.n", (k, n))
 
@@ -427,7 +434,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         while True:
             amount = total + 1 + secrets.randbelow(999)
             if (store.one("SELECT 1 AS x FROM send_files WHERE state!='dead' AND (price=? OR ext_price=?)", (amount, amount)) is None
-                    and store.one("SELECT 1 AS x FROM send_quotes WHERE amount=?", (amount,)) is None):
+                    and store.one("SELECT 1 AS x FROM send_quotes WHERE amount=?", (amount,)) is None
+                    and store.one("SELECT 1 AS x FROM sqlite_master WHERE name='acct_topups'") is not None
+                    and store.one("SELECT 1 AS x FROM acct_topups WHERE amount=? AND done=0", (amount,)) is None):
                 return amount
 
     def find_payment(amount: int, tx: str | None, dest: str | None = None):
@@ -854,6 +863,25 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             alarm(r["id"], "released: the sender did not check in", now)
         for r in store.q("SELECT id FROM send_files WHERE state='live' AND open_until>0 AND open_until<=?", (now,)):
             kill(r["id"], "its opening window closed", now)
+        if acc:
+            for r in store.q("SELECT * FROM send_files WHERE state='live' AND auto_renew=1 AND account IS NOT NULL AND paid_at>0 AND expires_at<? AND expires_at>?",
+                             (now + DAY, now - GRACE)):
+                r = dict(r)
+                owner_acct = acc.acct_row(r["account"])
+                cost = keep_price(30, r["size"] - r["parts"] * TAG)
+                try:
+                    if owner_acct is None or owner_acct["status"] != "active":
+                        raise HTTPException(402, "the account is closed")
+                    acc.charge(owner_acct, cost, "renew", r["id"])
+                except HTTPException as e:
+                    if not r["renew_note"]:
+                        store.x("UPDATE send_files SET renew_note=1 WHERE id=?", (r["id"],))
+                        event(r["id"], "automatic renewal could not be paid: " + str(e.detail), now)
+                    continue
+                renew(r, 30, cost, "automatically from the balance")
+            if now - acc_tick["at"] > 60:
+                acc_tick["at"] = now
+                threading.Thread(target=acc.sweep, daemon=True).start()
         for r in store.q("SELECT id, state, expires_at, die_at, half_life, created_at, price, pay_by, paid_at FROM send_files WHERE state!='dead'"):
             if r["state"] == "unpaid":
                 if now > r["pay_by"] + PAY_GRACE:
@@ -890,6 +918,85 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
 
     def stored() -> int:
         return store.one("SELECT COALESCE(SUM(size),0) AS n FROM send_files WHERE state!='dead'")["n"]
+
+    def disk() -> dict:
+        """What the disk holding the sealed bytes really has. A reserve is never used, so the registry's database and the server
+        can always write, whatever total is configured: 5% of the disk, at least 2 GB and at most 10 GB
+        (or INNERNET_SEND_DISK_RESERVE_GB)."""
+        try:
+            du = shutil.disk_usage(root)
+        except OSError:
+            return {"total": 0, "free": 0, "reserve": 0}
+        keep = os.environ.get("INNERNET_SEND_DISK_RESERVE_GB", "").strip()
+        try:
+            reserve = int(float(keep) * (1 << 30)) if keep else min(10 << 30, max(2 << 30, du.total // 20))
+        except ValueError:
+            reserve = min(10 << 30, max(2 << 30, du.total // 20))
+        return {"total": du.total, "free": du.free, "reserve": reserve}
+
+    def space_left() -> int:
+        """Bytes a new send may still take: the configured total, and never more than the disk has free above its reserve."""
+        left, d = limits()["total_bytes"] - stored(), disk()
+        return min(left, d["free"] - d["reserve"]) if d["total"] else left
+
+    def kv(k: str, default=None):
+        r = store.one("SELECT v FROM send_kv WHERE k=?", (k,))
+        return json.loads(r["v"]) if r else default
+
+    def kv_set(k: str, v) -> None:
+        store.x("INSERT INTO send_kv(k, v) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, json.dumps(v)))
+
+    ad_origin = getattr(settings, "ad_origin", "")
+    AD_SIZES = ((300, 250), (320, 100), (468, 60), (728, 90), (336, 280), (300, 600))
+
+    def ad() -> dict | None:
+        """The ad box shown with free sends: a frame from the separate ad address, which cannot reach this page."""
+        a = kv("ads")
+        if not (ad_origin and a and a.get("on") and a.get("code")):
+            return None
+        return {"src": ad_origin + api + "/ad-frame", "w": a.get("w", 300), "h": a.get("h", 250)}
+
+    def ads_state() -> dict:
+        a = kv("ads") or {}
+        return {"code": a.get("code", ""), "on": bool(a.get("on")), "w": a.get("w", 300), "h": a.get("h", 250), "origin": ad_origin or None,
+                "sizes": [f"{w}x{h}" for w, h in AD_SIZES], "shown": kv("ads_shown", 0)}
+
+    def set_ads(code: str, on: bool, size: str) -> dict:
+        code = str(code or "")
+        if len(code.encode()) > 32 << 10:
+            raise HTTPException(422, "the ad code is at most 32 KB")
+        try:
+            w, h = (int(x) for x in str(size or "300x250").split("x"))
+        except ValueError:
+            raise HTTPException(422, "pick one of the sizes")
+        if (w, h) not in AD_SIZES:
+            raise HTTPException(422, "pick one of the sizes")
+        if on and not ad_origin:
+            raise HTTPException(409, "set INNERNET_SEND_AD_ORIGIN first: ads are only ever served from their own separate address")
+        if on and not code.strip():
+            raise HTTPException(422, "paste the ad code from your ad network first")
+        kv_set("ads", {"code": code, "on": bool(on), "w": w, "h": h})
+        return ads_state()
+
+    app.state.send_ads = ads_state
+    app.state.send_set_ads = set_ads
+    app.state.send_space = lambda: {"used": stored(), "configured": limits()["total_bytes"], "room": max(0, space_left()), **disk()}
+
+    @app.get(api + "/ad-frame")
+    def ad_frame(request: Request):
+        """The ad network's code, on the separate ad address only. The app's pages frame it in a sandbox; being another
+        address, it cannot read them, their storage, their links, PINs or files."""
+        host = request.headers.get("host", "").lower()
+        a = kv("ads") or {}
+        if not ad_origin or host != ad_origin.split("://", 1)[1] or not a.get("on") or not a.get("code"):
+            raise HTTPException(404, "no ad")
+        kv_set("ads_shown", kv("ads_shown", 0) + 1)
+        page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
+                '<meta name="referrer" content="no-referrer"><title>Advertisement</title>'
+                '<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style></head><body>' + a["code"] + '</body></html>')
+        return Response(page, media_type="text/html", headers={
+            "Content-Security-Policy": f"frame-ancestors {settings.origin}",
+            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
     def rules(r: dict) -> dict:
         return {"expires_at": r["expires_at"], "fade": bool(r["half_life"]), "half_life": r["half_life"],
@@ -986,6 +1093,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             receipt=o["receipt"], reply=o["reply"], control=o["control"], holders=holders, checkin=checkin, free_bytes=lim["max_bytes"])
         if not lim["all_rules"]:                           # a send lives exactly one storage period
             o["keep"] = term_price(math.ceil(keep / DAY), plain, prices(), lim["max_bytes"])[0] * DAY
+        if (o["more"].get("pay") and not lim["all_rules"] and o["keep"] <= 30 * DAY
+                and size_row(plain, lim["max_bytes"]) == 0):  # selling: up to 30 days on the free size is paid by the share of each sale
+            o["lines"] = [x for x in o["lines"] if not x[0].startswith("Storage plan")]
         sp = o["more"]["extras"].get("spread", 0)
         if sp and not lim["all_rules"]:
             o["lines"].append((f"Spread on {sp} machines (any {SPREAD_K} rebuild it)", sp * math.ceil(o["keep"] / (30 * DAY)) * prices()["node"]))
@@ -1046,7 +1156,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         return {"on": lim["on"], "max_bytes": lim["max_bytes"], "note_bytes": NOTE_BYTES, "part": PART, "free_keep": lim["max_keep"],
                 "tier": "all" if lim["all_rules"] else "paid" if payto else "free", "pin_tries": PIN_TRIES,
                 "paid": {"on": bool(payto) and not lim["all_rules"], "max_bytes": lim["paid_max_bytes"], "max_keep": lim["paid_max_keep"],
-                         "to": payto, "network": NETWORK_NAMES.get(network, network), "short_base": os.environ.get("INNERNET_SEND_SHORT_BASE", "").strip() or None, "sale": sale_public(), "terms": list(TERMS), "sizes": [lim["max_bytes"], SIZES[1] * MB, SIZES[2] * MB],
+                         "to": payto, "network": NETWORK_NAMES.get(network, network), "short_base": os.environ.get("INNERNET_SEND_SHORT_BASE", "").strip() or None, "ad": ad(), "sale": sale_public(), "terms": list(TERMS), "sizes": [lim["max_bytes"], SIZES[1] * MB, SIZES[2] * MB],
                          "grace": GRACE, "spread": {"k": SPREAD_K, "min": SPREAD_MIN, "max": SPREAD_MAX, "machines": machine_count()}, "levels": {k: usdc(v) for k, v in levels().items()}, "included_days": 30,
                          "tier": {k: (2 if v >= ADV else 1 if v else 0) for k, v in prices().items() if not k.startswith("plan_")}}}
 
@@ -1095,7 +1205,15 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(422, "size and parts do not fit together")
         o = options({**d, "plain": plain, "_strict": True}, lim)
         keep, opens, x = o["keep"], o["opens"], o["more"]
-        if stored() + size > lim["total_bytes"]:
+        who = acc.session(request) if acc else None          # a signed-in account, when the page sent its cookie
+        from_balance = bool(who and d.get("from_balance") and o["total"])
+        if who:
+            acc.quota_check(who, "send", o["total"] if from_balance else 0, plain)
+            if from_balance:
+                pays = acc.payer_of(who)
+                if acc.balance(pays["id"]) < o["total"]:
+                    raise HTTPException(402, f"the balance is {usdc(max(0, acc.balance(pays['id'])))} USDC; this send needs {usdc(o['total'])}")
+        if size > space_left():
             raise HTTPException(507, "the store is full right now; try again later")
         auth_hash, pin_tag = str(d.get("auth_hash", "")), str(d.get("pin_tag", ""))
         if not re.fullmatch(r"[0-9a-f]{64}", auth_hash) or not re.fullmatch(r"[0-9a-f]{64}", pin_tag):
@@ -1107,6 +1225,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         fade = o["fade"]
         end = now + keep
         price = unique(o["total"]) if o["total"] else 0
+        if from_balance:
+            price = o["total"]
         if not price and free_key:                           # fair use: the free send has a daily allowance
             zero = {"n": 0, "bytes": 0}
             mine = store.one("SELECT n, bytes FROM send_free WHERE k=?", (free_key[0],)) or zero
@@ -1137,6 +1257,22 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                      room_hash, json.dumps(seats) if seats else None))
         except Exception:  # noqa: BLE001  (duplicate id)
             raise HTTPException(409, "that id is taken")
+        paid_note = None
+        if who:
+            store.x("UPDATE send_files SET account=?, show_acct=? WHERE id=?", (who["id"], int(bool(d.get("show_account"))), fid))
+            if from_balance:
+                try:
+                    acc.charge(who, price, "send", fid, nbytes=0)
+                except HTTPException:
+                    store.x("DELETE FROM send_files WHERE id=?", (fid,))
+                    raise
+                store.x("INSERT INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)", ("balance:" + fid, fid, price, who["name"], now, "send"))
+                store.x("UPDATE send_files SET state='uploading', paid_at=? WHERE id=?", (now, fid))
+                bump("paid")
+                bump("paid_micro", price)
+                event(fid, "paid " + usdc(price) + " USDC from the balance of " + acc.label(acc.payer_of(who)["id"])["name"], now)
+                paid_note = usdc(price)
+            acc.note_send(who, plain)
         store.x("UPDATE send_files SET spread=? WHERE id=?", (x["extras"].get("spread", 0), fid))
         store.x("UPDATE send_files SET extras=?, summary=?, recover_hash=?, witness_hash=?, approve_need=?, duress_tag=?, decoy_share=?, "
                 "decoy_meta=?, decoy_size=?, collect=?, pay=?, parent=?, versions_left=? WHERE id=?",
@@ -1158,7 +1294,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         return {"id": fid, "upload": b64u(upload), "part": PART, "expires_at": end,
                 "renew": [{"days": t, "usdc": usdc(keep_price(t, plain))} for t in TERMS if t >= 30],
                 "lines": [{"label": k, "usdc": usdc(n)} for k, n in o["lines"]],
-                "pay": pay_info(price, now + PAY_WINDOW) if price else None}
+                "pay": pay_info(price, now + PAY_WINDOW) if price and not paid_note else None, "paid_from_balance": paid_note}
 
     @app.put(api + "/files/{fid}/parts/{n}")
     async def put_part(fid: str, n: int, request: Request):
@@ -1264,6 +1400,17 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         event(fid, f"extended {r['ext_keep'] // DAY} days, paid {usdc(want)} USDC", now)
         return {"paid": True, "state": "live", "tx": found[0], "expires_at": end}
 
+    def renew(r: dict, days: int, paid: int, how: str) -> int:
+        """Add days to a live send, paid already (from a balance). Returns its new end."""
+        end = r["expires_at"] + days * DAY
+        store.x("UPDATE send_files SET expires_at=?, die_at=die_at+?, renew_note=0 WHERE id=?", (end, days * DAY, r["id"]))
+        store.x("INSERT OR IGNORE INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)",
+                (f"balance:{r['id']}:{end}", r["id"], paid, "balance", int(time.time()), "extend"))
+        bump("paid")
+        bump("paid_micro", paid)
+        event(r["id"], f"extended {days} days, paid {usdc(paid)} USDC {how}", int(time.time()))
+        return end
+
     @app.post(api + "/files/{fid}/extend")
     async def extend(fid: str, request: Request):
         """Before a send ends, its sender can buy more time. Unextended, it is destroyed at its end."""
@@ -1284,6 +1431,10 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         if days < 1 or r["expires_at"] + days * DAY > now + 2 * lim["paid_max_keep"]:
             raise HTTPException(422, "a send can be paid for at most two years ahead")
         total = keep_price(days, plain)                     # renewing costs the keeping rate on the day you renew
+        who = acc.session(request) if acc and d.get("from_balance") else None
+        if who and not lim["all_rules"]:
+            acc.charge(who, total, "renew", fid)
+            return {"paid": True, "expires_at": renew(r, days, total, "from the balance"), "pay": None, "from_balance": usdc(total)}
         if lim["all_rules"]:
             store.x("UPDATE send_files SET expires_at=expires_at+?, die_at=die_at+? WHERE id=?", (days * DAY, days * DAY, fid))
             event(fid, f"extended {days} days", now)
@@ -1479,10 +1630,13 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         d0 = await body(request)
         check_auth(r, d0)
         if r["state"] in ("dead", "uploading", "unpaid"):
-            return {"id": fid, "state": "dead" if r["state"] == "dead" else "uploading", "reason": r["reason"]}
+            box = ad() if not r["price"] and not r["pay"] else None
+            return {"id": fid, "state": "dead" if r["state"] == "dead" else "uploading", "reason": r["reason"], **({"ad": box} if box else {})}
         return {"id": fid, "state": r["state"], "locked": time.time() >= r["expires_at"], "size": r["size"], "parts": r["parts"], "part": PART, "preview": r["preview"],
                 "sealed_at": r["created_at"], "claim": claim_of(fid, str(d0.get("device_pub", ""))) if extras(r).get("device") else None, "access": paid_ok(r, str(d0.get("device_pub", "")), int(time.time())) if r["pay"] else True,
-                **rules(r), "bound": bool(r["bound_pub"]), "pin_tries_left": tries_of(r) - r["pin_fails"]}
+                **rules(r), "bound": bool(r["bound_pub"]), "pin_tries_left": tries_of(r) - r["pin_fails"],
+                "ad": ad() if not r["price"] and not r["pay"] else None,
+                "sender": acc.label(r["account"]) if acc and r["account"] and r["show_acct"] else None}
 
     def claim_of(fid: str, device: str) -> dict:
         cl = store.one("SELECT code, approved, name FROM send_claims WHERE file=? AND device=?", (fid, device))
@@ -2148,6 +2302,81 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 event(r["id"], f"all {r['spread']} shards are on machines; the keeper removed its copy", now)
 
     app.state.send_place = place_once
+
+    # ---- accounts: who sent it, paying from a balance, and the sends of an account ----------------
+    from . import accounts as accounts_mod
+    from types import SimpleNamespace
+    acc = accounts_mod.register(app, store=store, settings=settings, P=P, guard=guard, client_ip=client_ip, limiter=limiter,
+                                money=SimpleNamespace(payto=lambda: payto, unique=unique, pay_info=pay_info, find_payment=find_payment))
+    acc_api = P + "/acct/api"
+
+    def mine(request: Request, fid: str) -> tuple[dict, dict]:
+        """A send of the signed-in account, or of a member of the signed-in company."""
+        a = acc.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        r = store.one("SELECT * FROM send_files WHERE id=?", (fid,)) if ID.match(fid) else None
+        if r is None or r["account"] is None:
+            raise HTTPException(404, "no such send in this account")
+        r = dict(r)
+        owner_acct = acc.acct_row(r["account"])
+        if r["account"] != a["id"] and not (a["kind"] == "company" and owner_acct and owner_acct["company"] == a["id"]):
+            raise HTTPException(404, "no such send in this account")
+        return a, r
+
+    @app.get(acc_api + "/sends")
+    def acct_sends(request: Request):
+        a = acc.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        ids = [a["id"]] + ([m["id"] for m in store.q("SELECT id FROM acct WHERE company=?", (a["id"],))] if a["kind"] == "company" else [])
+        marks = ",".join("?" * len(ids))
+        out = []
+        for r in store.q(f"SELECT f.id, f.state, f.reason, f.created_at, f.expires_at, f.size, f.parts, f.price, f.paid_at, f.auto_renew, f.account, "
+                         f"f.kind, f.pay, f.collect, f.checkin_every, f.holders, a.name AS who FROM send_files f JOIN acct a ON a.id=f.account "
+                         f"WHERE f.account IN ({marks}) ORDER BY f.created_at DESC LIMIT 500", tuple(ids)):
+            out.append({"id": r["id"], "state": r["state"], "reason": r["reason"], "created_at": r["created_at"], "expires_at": r["expires_at"],
+                        "size": r["size"] - r["parts"] * TAG, "paid": usdc(r["price"]) if r["paid_at"] else None, "auto_renew": bool(r["auto_renew"]),
+                        "by": r["who"] if r["account"] != a["id"] else None, "renew_30": usdc(keep_price(30, r["size"] - r["parts"] * TAG)),
+                        "group": "sales" if r["pay"] else "collected" if r["collect"] else "held" if (r["checkin_every"] or r["holders"]) else "sends"})
+        return {"sends": out}
+
+    @app.post(acc_api + "/sends/{fid}/end")
+    async def acct_end(fid: str, request: Request):
+        guard(request)
+        a, r = mine(request, fid)
+        if r["state"] == "dead":
+            return {"ok": True}
+        kill(fid, "ended by the sender" if r["account"] == a["id"] else "ended by the company", int(time.time()))
+        return {"ok": True}
+
+    @app.post(acc_api + "/sends/{fid}/renew")
+    async def acct_renew(fid: str, request: Request):
+        guard(request)
+        a, r = mine(request, fid)
+        d = await body(request)
+        try:
+            days = int(d.get("days") or 30)
+        except (TypeError, ValueError):
+            raise HTTPException(422, "days is a number")
+        if days not in TERMS or days < 30:
+            raise HTTPException(422, "renew for " + ", ".join(str(t) for t in TERMS if t >= 30) + " days")
+        if r["state"] != "live":
+            raise HTTPException(409, "only a send that is waiting to be opened can be renewed")
+        total = keep_price(days, r["size"] - r["parts"] * TAG)
+        acc.charge(a, total, "renew", fid)
+        return {"expires_at": renew(r, days, total, "from the balance"), "usdc": usdc(total)}
+
+    @app.post(acc_api + "/sends/{fid}/auto")
+    async def acct_auto(fid: str, request: Request):
+        guard(request)
+        a, r = mine(request, fid)
+        on = bool((await body(request)).get("on"))
+        if on and not r["paid_at"]:
+            raise HTTPException(409, "only a paid send is renewed")
+        store.x("UPDATE send_files SET auto_renew=?, renew_note=0 WHERE id=?", (int(on), fid))
+        event(fid, "automatic renewal " + ("on" if on else "off"), int(time.time()))
+        return {"ok": True, "auto_renew": on}
 
 
 def network_machines(store, settings, P: str, signer):

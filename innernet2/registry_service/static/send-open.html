@@ -49,6 +49,7 @@
 
       <section class="card frame step" id="ask" hidden>
         <h2 id="from"></h2>
+        <p class="sender-line" id="sender" hidden></p>
         <p id="note" hidden></p>
         <p class="badges" id="badges"></p>
         <div class="shown" id="summary" hidden></div>
@@ -129,10 +130,6 @@
           <p class="msg" id="handon-msg" role="status"></p>
           <div id="handon-out"></div>
         </form>
-        <div class="own">
-          <p>Need to send something sensitive yourself? It is sealed on your device, and not even we can read it. No account.</p>
-          <a class="btn btn-light" href="../../send">Send your own, free</a>
-        </div>
       </section>
 
       <section class="card frame step" id="collect" hidden>
@@ -148,6 +145,26 @@
         <div id="co-mine"></div>
         <div id="co-all"></div>
       </section>
+      <section class="invite" id="invite" hidden aria-labelledby="inv-h">
+        <h2 id="inv-h">Send your own, the same way</h2>
+        <p id="inv-lede">What you were sent was locked on the sender's device before it left. We carried it and could not read it.</p>
+        <ul class="inv-points">
+          <li><strong>Free</strong><span>Up to 50 MB. No account needed, no app, no email.</span></li>
+          <li><strong>Sealed in your browser</strong><span>The key stays in your link and PIN, never with us.</span></li>
+          <li><strong>Your rules</strong><span>Opens once, on a date, for named people, or after payment.</span></li>
+        </ul>
+        <div class="actions">
+          <a class="btn btn-light" href="../../send">Send your own, free</a>
+          <a class="btn" href="/#uses">What else it does</a>
+        </div>
+        <p class="inv-count" id="inv-count" hidden></p>
+      </section>
+
+      <aside class="ad-slot" id="ad-slot" hidden aria-label="Advertisement">
+        <span class="ad-label">Ad</span>
+        <div class="ad-box" id="ad-box"></div>
+        <p class="ad-note">Shown with free sends. It runs in a separate box that cannot see this page, your link, your PIN or the file. The ad network sees your internet address, as on any site with ads.</p>
+      </aside>
     </div>
   </main>
 </body>

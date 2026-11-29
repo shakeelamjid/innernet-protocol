@@ -286,6 +286,34 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
             log("prices", "send", ", ".join(done)[:900], request)
         return {"changed": done, **send.price_sheet()}
 
+    @app.get(P + "/api/admin/ads")
+    def ads_get(request: Request):
+        admin_session(request)
+        return {"ads": app.state.send_ads(), "space": app.state.send_space()}
+
+    @app.post(P + "/api/admin/ads")
+    async def ads_set(request: Request):
+        guard(request)
+        admin_session(request)
+        data = await body_json(request)
+        out = app.state.send_set_ads(data.get("code", ""), bool(data.get("on")), str(data.get("size") or "300x250"))
+        log("ads", "send", f"{'on' if out['on'] else 'off'}, {out['w']}x{out['h']}, {len(out['code'])} characters of code", request)
+        return {"ads": out}
+
+    @app.get(P + "/api/admin/accounts")
+    def accounts_view(request: Request):
+        admin_session(request)
+        return app.state.accounts.overview()
+
+    @app.post(P + "/api/admin/refunds")
+    async def refund_action(request: Request):
+        guard(request)
+        admin_session(request)
+        data = await body_json(request)
+        app.state.accounts.refund_done(int(data.get("id") or 0), str(data.get("action") or ""), str(data.get("tx") or "").strip())
+        log("refund-" + str(data.get("action")), str(data.get("id")), str(data.get("tx") or "")[:80], request)
+        return {"ok": True, **app.state.accounts.overview()}
+
     @app.get(P + "/api/admin/reports")
     def send_reports(request: Request):
         admin_session(request)

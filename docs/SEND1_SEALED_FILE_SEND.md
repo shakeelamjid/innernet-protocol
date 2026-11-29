@@ -29,7 +29,7 @@ The file is cut into 4 MiB parts, each sealed with AES-256-GCM. The part number 
 - **Free:** one file up to 50 MB, or one note up to 500 words (shown on screen, not downloaded). Link and PIN, one opening on the first device that proves both, then destroyed; destroyed after 7 days if unopened. The sender sees that it was opened, not when. A fair-use allowance limits free sends per day, per address and for the whole keeper.
 - **Levels**, paid before the upload (USDC): **Standard 1** (up to 1 GB, 30 days, the sender's own rules for who opens it and when) and **Advanced 5** (several people, approvals, collecting, proof). No add-on has a price of its own; each one only says which level a send needs.
 - **Keeping longer than 30 days:** 0.02 per GB per month, least 0.10 a month. Renewal costs this rate on the day of renewal and is added to the end date. A paid send whose time ends is locked (nobody can open it) for 3 days, during which it can still be renewed, then destroyed.
-- **Selling:** a price does not change the level and nothing is charged for selling upfront. Each buyer pays the seller's own split contract; its share goes to INNERNET on the chain. With `INNERnetTermFactory` as the sales factory (`INNERNET_SALE_FACTORY_BASE`) the owner wallet can set the share at any time: it applies to sales created from then on, and a running sale keeps the share it began with.
+- **Selling:** nothing is charged upfront. A sale up to the free size is kept 30 days for free, paid for by the share of each sale; keeping it longer, or a bigger file, is priced as usual. Each buyer pays the seller's own split contract; its share goes to INNERNET on the chain. With `INNERnetTermFactory` as the sales factory (`INNERNET_SALE_FACTORY_BASE`) the owner wallet can set the share at any time: it applies to sales created from then on, and a running sale keeps the share it began with.
 - **Who is paid:** every fee above is split half to the machines that served the send and half to INNERNET. Until sealed parts are placed on machines there is nobody to pay the machine half to, and INNERNET keeps it.
 - **Key lock (a key per person):** the link secret is split with Shamir's scheme (GF(2^8)) in the sender's browser into N keys (2 to 20), K of which rebuild it; the sender chooses K (all by default). There is one link; its fragment carries the holders' names, K and a room secret. No PIN in this mode: the PIN the key schedule needs is derived from the secret.
 - **Opening with keys:** each holder opens the link (at most N places at once) and adds their own key, or several keys are added on one screen. A key leaves the device sealed under the room secret; the keeper holds the hash of each sealed key from the start, so it can check a key is the right person's without reading it. A key counts only while its place stays open. When K keys are in within one 10-minute window, the keeper hands the sealed keys to every place that added one (for 2 minutes); each place unseals them, rebuilds the link secret and opens. One opening is the holders together: each of their places releases once.
@@ -107,6 +107,12 @@ Browser requests carry the header `X-Innernet: 1`. Signed requests are ECDSA P-2
 - **Today (free burner):** the registry is the one keeper and stores the sealed bytes: up to 50 MB, up to 7 days (`INNERNET_SEND_MAX_MB`, `INNERNET_SEND_MAX_DAYS`, `INNERNET_SEND_TOTAL_GB`, `INNERNET_SEND_PER_IP_DAY`, `INNERNET_SEND=0` switches it off). One keeper means the registry is trusted to follow the rules; it still cannot open a file.
 - **Next:** the keeper share is split over several independent keeper machines and the sealed pieces go to storage providers (STO-1), paid in USDC, so no single operator can break a rule. The client and the link format do not change.
 - **Later:** sealing to a known receiver's key (contacts), and passing a file on with the sender's permission.
+
+## Accounts and tailored wizards
+
+Accounts are optional and are described in `ACCT1_ACCOUNTS.md`. With an account, a send can be paid from the balance (`from_balance: true` on create), and the sender can choose to show their username to the receiver (`show_account`).
+
+Each use has its own short form in the app, which sets the same rules the full wizard sets, so the keeper sees no difference.
 
 ## Operator
 

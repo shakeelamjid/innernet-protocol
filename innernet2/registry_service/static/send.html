@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>INNERNET Send</title>
-  <meta name="description" content="Send one file or one note to one person. It is sealed on your device, opens once with your link and PIN, and is then destroyed. No account.">
+  <meta name="description" content="Send one file or one note to one person. It is sealed on your device, opens once with your link and PIN, and is then destroyed. No account needed.">
   <link rel="icon" href="static/favicon.svg?v=066" type="image/svg+xml">
   <link rel="stylesheet" href="static/registry.css">
   <script src="static/send-core.js" defer></script>
@@ -13,6 +13,8 @@
   <script src="static/send-qr.js" defer></script>
   <script src="static/send-film.js" defer></script>
   <script src="static/wallet.js" defer></script>
+  <script src="static/acct.js" defer></script>
+  <script src="static/acct-ui.js" defer></script>
   <script src="static/send.js" defer></script>
 </head>
 <body>
@@ -24,6 +26,7 @@
         <a href="#sends" id="nav-sends">Your sends</a>
         <a href="#home" id="nav-home">All uses</a>
       </nav>
+      <a class="btn btn-sm acct-btn" href="#account" id="nav-account">Sign in</a>
       <span class="spacer"></span>
       <a class="btn btn-sm" href="/terms/">Terms</a>
       <a class="btn btn-sm" href="/">About INNERNET</a>
@@ -41,7 +44,7 @@
       <div data-view="home">
         <div class="head"><div>
           <h1>INNERNET Send</h1>
-          <p>Seal a file, a note or a form on your device and decide who opens it, when, and what comes back to you. No account. A plain send is free; everything else has a price in USDC shown before you pay.</p>
+          <p>Seal a file, a note or a form on your device and decide who opens it, when, and what comes back to you. No account needed; sign in to keep a record of your sends and pay from a balance. A plain send is free; everything else has a price in USDC shown before you pay. Selling costs nothing upfront.</p>
           <p class="note">Early release, not yet audited. Do not rely on it for anything you cannot afford to lose.</p>
         </div></div>
         <div class="app-start">
@@ -65,6 +68,14 @@
           <p id="new-lede">A file or a note, sealed on this device before it leaves. As it is, it opens once for the person with your link and your PIN, and is then destroyed.</p>
         </div></div>
       <div class="levels" id="levels" hidden></div>
+      <form class="card frame step quick" id="quick" hidden novalidate>
+        <div id="q-fields"></div>
+        <div id="q-acct"></div>
+        <p class="q-price">Price: <strong id="q-cost">Free</strong></p>
+        <div class="actions"><button class="btn btn-light" type="submit" id="q-go">Seal and send, free</button><button class="btn" type="button" id="q-full">All settings</button></div>
+        <p class="msg" id="q-msg" role="status"></p>
+      </form>
+
       <form id="form" novalidate>
         <nav class="wz-nav" id="wz-nav" aria-label="Steps"></nav>
 
@@ -312,6 +323,10 @@
           <h2>Review</h2>
           <ul class="plain" id="review"></ul>
           <div id="shield-review"></div>
+          <div class="ac-box" id="ac-box" hidden>
+            <div id="ac-pay-box"><label class="check"><input type="checkbox" id="ac-pay" checked> <span id="ac-pay-l">Pay from my balance</span></label><p class="note" id="ac-pay-note"></p></div>
+            <label class="check"><input type="checkbox" id="ac-show"> <span id="ac-show-l">Show the receiver which account sent it</span></label>
+          </div>
           <div class="meter" id="meter" aria-live="polite">
             <ul id="meter-lines"></ul>
             <p class="meter-total"><span>Today, paid before sending</span><strong id="meter-total">Free</strong></p>
@@ -406,7 +421,193 @@
           </ul>
         </div>
         <div class="actions"><button class="btn" id="again" type="button">Send another</button></div>
+        <aside class="ad-slot" id="done-ad" hidden aria-label="Advertisement">
+          <span class="ad-label">Ad</span>
+          <div class="ad-box" id="done-ad-box"></div>
+          <p class="ad-note">Shown with free sends. It runs in a separate box that cannot see this page, your link or your PIN. The ad network sees your internet address, as on any site with ads.</p>
+        </aside>
       </section>
+      </div>
+
+      <div data-view="account" hidden>
+        <div class="head"><div>
+          <h1 id="ac-title">Your account</h1>
+          <p id="ac-lede">Keep your sends on every device, pay from a balance, and run your company's people. Sending stays free without an account.</p>
+        </div></div>
+
+        <!-- signed out -->
+        <div id="ac-out" hidden>
+          <div class="seg ac-tabs" role="tablist" aria-label="Account">
+            <label><input type="radio" name="ac-tab" value="in" checked><span>Sign in</span></label>
+            <label><input type="radio" name="ac-tab" value="new"><span>Create an account</span></label>
+            <label><input type="radio" name="ac-tab" value="lost"><span>Lost your password</span></label>
+          </div>
+
+          <form class="card frame step ac-form" id="ac-in" novalidate>
+            <h2>Sign in</h2>
+            <label class="label" for="in-name">Name</label>
+            <input class="field" id="in-name" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="@name, company.com, or you@company.com">
+            <label class="label" for="in-pw">Password</label>
+            <input class="field" id="in-pw" type="password" autocomplete="current-password">
+            <div class="actions"><button class="btn btn-light" type="submit">Sign in</button></div>
+            <p class="msg" id="in-msg" role="status"></p>
+          </form>
+
+          <form class="card frame step ac-form" id="ac-new" novalidate hidden>
+            <h2>Create an account</h2>
+            <div class="seg" role="radiogroup" aria-label="Kind of account">
+              <label><input type="radio" name="new-kind" value="person" checked><span>Personal</span></label>
+              <label><input type="radio" name="new-kind" value="company"><span>Company</span></label>
+            </div>
+            <p class="note" id="new-about">A name of your own, such as @asma. Your sends follow you to every device.</p>
+            <label class="label" for="new-name" id="new-name-l">Username</label>
+            <input class="field" id="new-name" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="asma">
+            <p class="msg" id="new-name-msg" role="status"></p>
+            <label class="label" for="new-display" id="new-display-l">Your name, as others see it</label>
+            <input class="field" id="new-display" maxlength="80" autocomplete="name">
+            <label class="label" for="new-pw">Password (at least 10 characters)</label>
+            <input class="field" id="new-pw" type="password" autocomplete="new-password">
+            <label class="label" for="new-pw2">The same password again</label>
+            <input class="field" id="new-pw2" type="password" autocomplete="new-password">
+            <label class="check"><input type="checkbox" id="new-agree"> I understand: if I lose both my password and my recovery code, my account is lost for ever. Nobody can restore it, INNERNET included.</label>
+            <div class="actions"><button class="btn btn-light" type="submit" id="new-go">Create account</button></div>
+            <p class="msg" id="new-msg" role="status"></p>
+          </form>
+
+          <form class="card frame step ac-form" id="ac-lost" novalidate hidden>
+            <h2>Use your recovery code</h2>
+            <p class="note">Your recovery code lets you choose a new password and keep everything you saved. You get a new code; the old one stops working. A company member who lost both can ask their company for a new temporary password.</p>
+            <label class="label" for="lost-name">Name</label>
+            <input class="field" id="lost-name" autocomplete="username" autocapitalize="none" spellcheck="false">
+            <label class="label" for="lost-code">Recovery code</label>
+            <input class="field mono" id="lost-code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX">
+            <label class="label" for="lost-pw">New password (at least 10 characters)</label>
+            <input class="field" id="lost-pw" type="password" autocomplete="new-password">
+            <label class="label" for="lost-pw2">The same password again</label>
+            <input class="field" id="lost-pw2" type="password" autocomplete="new-password">
+            <div class="actions"><button class="btn btn-light" type="submit">Set the new password</button></div>
+            <p class="msg" id="lost-msg" role="status"></p>
+          </form>
+        </div>
+
+        <!-- shown once: the recovery code -->
+        <section class="card frame step ac-code" id="ac-code" hidden>
+          <h2>Your recovery code</h2>
+          <p>Save it now, somewhere other than this device: a password manager, or on paper. It is shown only once. With it you can set a new password if you forget yours.</p>
+          <p class="code-big mono" id="code-out"></p>
+          <div class="actions"><button class="btn" type="button" id="code-copy">Copy</button><button class="btn" type="button" id="code-save">Download as a text file</button></div>
+          <label class="check"><input type="checkbox" id="code-ok"> I saved my recovery code</label>
+          <div class="actions"><button class="btn btn-light" type="button" id="code-done" disabled>Continue</button></div>
+        </section>
+
+        <!-- a company proving its website -->
+        <section class="card frame step" id="ac-txt" hidden>
+          <h2>Prove that <span id="txt-domain"></span> is yours</h2>
+          <p>Add this record where your website's domain is managed (your registrar or DNS host). Then press Check. It can take a few minutes to an hour to show.</p>
+          <dl class="txt-rec">
+            <dt>Type</dt><dd class="mono">TXT</dd>
+            <dt>Host or name</dt><dd><span class="mono" id="txt-host"></span> <button class="btn btn-sm" type="button" data-copy="txt-host">Copy</button></dd>
+            <dt>Value</dt><dd><span class="mono" id="txt-value"></span> <button class="btn btn-sm" type="button" data-copy="txt-value">Copy</button></dd>
+          </dl>
+          <p class="note">If your DNS host does not allow a host name, add the same value at the domain itself (often written @). The claim waits 7 days.</p>
+          <div class="actions"><button class="btn btn-light" type="button" id="txt-check">Check</button></div>
+          <p class="msg" id="txt-msg" role="status"></p>
+        </section>
+
+        <!-- a member's first sign-in -->
+        <form class="card frame step ac-form" id="ac-first" novalidate hidden>
+          <h2>Choose your own password</h2>
+          <p class="note">Your company gave you a temporary password. Choose your own now. Your company can give you a new temporary password if you lose yours, but it can never read what you save.</p>
+          <label class="label" for="first-pw">New password (at least 10 characters)</label>
+          <input class="field" id="first-pw" type="password" autocomplete="new-password">
+          <label class="label" for="first-pw2">The same password again</label>
+          <input class="field" id="first-pw2" type="password" autocomplete="new-password">
+          <div class="actions"><button class="btn btn-light" type="submit">Save my password</button></div>
+          <p class="msg" id="first-msg" role="status"></p>
+        </form>
+
+        <!-- signed in -->
+        <div id="ac-in-view" hidden>
+          <section class="card frame step ac-who">
+            <div class="ac-who-row">
+              <div><h2 id="who-name"></h2><p class="dim" id="who-line"></p></div>
+              <button class="btn btn-sm" type="button" id="who-out">Sign out</button>
+            </div>
+            <p class="notice" id="who-lock" hidden>This device does not hold your account key. Sign out and sign in again here to see your saved links and PINs.</p>
+          </section>
+
+          <section class="card frame step" id="ac-bal">
+            <h2>Balance</h2>
+            <p class="bal-big" id="bal-amount">0.00 USDC</p>
+            <p class="note" id="bal-note"></p>
+            <div id="bal-own">
+              <div class="chips" id="bal-chips"></div>
+              <div class="pay-box" id="bal-pay" hidden>
+                <p>Send exactly <strong class="mono" id="bal-exact"></strong> USDC on <span id="bal-net"></span> to <span class="mono" id="bal-to"></span>. Your balance goes up as soon as the payment is on the chain, even if you close this page.</p>
+                <div class="pay-ways"><div class="qr" id="bal-qr"></div><a class="btn" id="bal-link">Open in a wallet app</a></div>
+                <label class="label" for="bal-tx">Paid already? The transaction hash, if it is not found by itself</label>
+                <div class="inline"><input class="field mono" id="bal-tx" spellcheck="false" autocomplete="off" placeholder="0x…"><button class="btn" type="button" id="bal-check">Check</button></div>
+                <p class="msg" id="bal-msg" role="status"></p>
+              </div>
+              <details class="fold-sm"><summary>History</summary><table class="adm ledger"><thead><tr><th>When</th><th>What</th><th>USDC</th></tr></thead><tbody id="bal-ledger"></tbody></table></details>
+              <details class="fold-sm"><summary>Ask for a refund</summary>
+                <p class="note">Unused balance can be refunded by hand, to the wallet it came from. Fees already spent are not refunded.</p>
+                <div class="inline"><input class="field" id="ref-amount" inputmode="decimal" placeholder="USDC"><input class="field" id="ref-note" maxlength="300" placeholder="A note (optional)"><button class="btn" type="button" id="ref-go">Ask</button></div>
+                <ul class="plain" id="ref-list"></ul>
+                <p class="msg" id="ref-msg" role="status"></p>
+              </details>
+            </div>
+          </section>
+
+          <section class="card frame step" id="ac-things">
+            <h2>Your things</h2>
+            <p class="note">Everything sent while signed in, with what you can do now. Links and PINs are under <a href="#sends">Your sends</a>.</p>
+            <div class="things" id="things"></div>
+          </section>
+
+          <section class="card frame step" id="ac-company" hidden>
+            <h2>Your company</h2>
+            <p id="co-status"></p>
+            <dl class="txt-rec" id="co-record"></dl>
+            <div class="actions"><button class="btn btn-sm" type="button" id="co-recheck">Check the record now</button></div>
+            <h3>Members</h3>
+            <p class="note">Members sign in as name@<span id="co-dom"></span>. You pay for them from this balance and can set limits. You see what they send and spend, never what is inside.</p>
+            <div class="tbl-wrap"><table class="adm"><thead><tr><th>Member</th><th>This month</th><th>Limits</th><th></th></tr></thead><tbody id="co-members"></tbody></table></div>
+            <form class="inline co-add" id="co-add" novalidate>
+              <input class="field" id="co-local" placeholder="name" autocapitalize="none" spellcheck="false" aria-label="Member name">
+              <input class="field" id="co-display" placeholder="Shown as, such as Sales desk" aria-label="Shown as">
+              <button class="btn btn-light" type="submit">Add member</button>
+            </form>
+            <p class="msg" id="co-msg" role="status"></p>
+          </section>
+
+          <section class="card frame step" id="ac-member" hidden>
+            <h2>Your company</h2>
+            <p id="mem-line"></p>
+            <p class="note" id="mem-limits"></p>
+          </section>
+
+          <section class="card frame step" id="ac-settings">
+            <h2>Password and recovery</h2>
+            <details class="fold-sm"><summary>Change your password</summary>
+              <form class="ac-form" id="pw-form" novalidate>
+                <input class="field" id="pw-old" type="password" autocomplete="current-password" placeholder="Current password" aria-label="Current password">
+                <input class="field" id="pw-new" type="password" autocomplete="new-password" placeholder="New password, at least 10 characters" aria-label="New password">
+                <input class="field" id="pw-new2" type="password" autocomplete="new-password" placeholder="The same again" aria-label="New password again">
+                <div class="actions"><button class="btn" type="submit">Change password</button></div>
+                <p class="msg" id="pw-msg" role="status"></p>
+              </form>
+            </details>
+            <details class="fold-sm"><summary>Get a new recovery code</summary>
+              <form class="ac-form" id="rc-form" novalidate>
+                <p class="note">The old code stops working.</p>
+                <input class="field" id="rc-pw" type="password" autocomplete="current-password" placeholder="Your password" aria-label="Your password">
+                <div class="actions"><button class="btn" type="submit">Make a new code</button></div>
+                <p class="msg" id="rc-msg" role="status"></p>
+              </form>
+            </details>
+          </section>
+        </div>
       </div>
 
       <div data-view="sends" hidden>

@@ -31,6 +31,7 @@ class Settings:
     fee_payto: dict = field(default_factory=dict)       # caip2 -> fee wallet
     rpc: dict = field(default_factory=dict)             # caip2 -> JSON-RPC URL
     split_factory: dict = field(default_factory=dict)  # caip2 -> INNERNETSplitFactory address
+    ad_origin: str = ""                                 # a separate address (another host) the ad box is served from
     sale_factory: dict = field(default_factory=dict)   # caip2 -> the factory INNERNET Send sales go through (its own share); falls back to split_factory
     walletconnect_project_id: str = ""                 # public WalletConnect (Reown) project id: phone wallets
     origin: str = "https://innernetcorp.com"
@@ -85,6 +86,14 @@ class Settings:
         if s.walletconnect_project_id and not re.fullmatch(r"[0-9a-f]{32}", s.walletconnect_project_id):
             raise SystemExit("INNERNET_WALLETCONNECT_PROJECT_ID must be the 32-character project id from Reown")
         s.origin = _env("INNERNET_REGISTRY_ORIGIN", s.origin).rstrip("/")
+        ad = _env("INNERNET_SEND_AD_ORIGIN").rstrip("/")
+        if ad:
+            m = re.fullmatch(r"(https?)://([a-z0-9.-]+)(:\d+)?", ad.lower())
+            if not m or (m.group(1) == "http" and m.group(2) not in ("127.0.0.1", "localhost")):
+                raise SystemExit("INNERNET_SEND_AD_ORIGIN must be an https address with no path, such as https://ads.innernetcorp.com")
+            if ad.lower() == s.origin.lower():
+                raise SystemExit("INNERNET_SEND_AD_ORIGIN must be a different address from INNERNET_REGISTRY_ORIGIN, so ads never run on the app's own pages")
+            s.ad_origin = ad.lower()
         s.rp_id = _env("INNERNET_REGISTRY_RP_ID", s.rp_id)
         s.login_host = _env("INNERNET_REGISTRY_HOST", s.rp_id)
         s.trust_proxy = _env("INNERNET_TRUST_PROXY", "1") == "1"

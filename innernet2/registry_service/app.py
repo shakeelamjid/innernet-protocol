@@ -275,14 +275,23 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
         return out
 
     # ---- security headers ---------------------------------------------
+    ad_host = settings.ad_origin.split("://", 1)[1] if settings.ad_origin else ""
+    ad_path = P + "/send/api/ad-frame"
+    page_csp = HTML_CSP + (f"; frame-src {settings.ad_origin}" if settings.ad_origin else "")
+
     @app.middleware("http")
     async def headers(request: Request, call_next):
+        on_ad_host = bool(ad_host) and request.headers.get("host", "").lower() == ad_host
+        if on_ad_host and request.url.path != ad_path:          # the ad address serves the ad box and nothing else
+            return Response(status_code=404, headers={"X-Content-Type-Options": "nosniff"})
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        if on_ad_host:                                          # the ad box sets its own policy: it may be framed by the app only
+            return response
         response.headers.setdefault("X-Frame-Options", "DENY")
         if response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Content-Security-Policy"] = HTML_CSP
+            response.headers["Content-Security-Policy"] = page_csp
         if request.url.path.startswith((P + "/api", P + "/v1/login")):
             response.headers["Cache-Control"] = "no-store"
         return response

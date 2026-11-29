@@ -239,10 +239,10 @@ def test_every_block_has_a_price(tmp_path, monkeypatch):
                    "origin": "example.com", "name": "my-name", "chain": 1, "qr": 1, "recovery": 1, "versions": 2, "spread": 8}}).json()
     got = {l["label"]: l["usdc"] for l in q["lines"]}
     assert got == {"Advanced send: several people, approvals, collecting or proof": "5.000000"} and q["micro"] == 5_000_000   # everything at once is still one price
-    assert len(q["uses"]) == 19 and "Spread on 8 machines (any 4 rebuild it)" in q["uses"] and "Payment before opening" not in q["uses"]   # a price costs nothing upfront
+    assert len(q["uses"]) == 18 and "Spread on 8 machines (any 4 rebuild it)" in q["uses"] and "Payment before opening" not in q["uses"]   # a price costs nothing upfront
     one = lambda **kw: client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, **kw}).json()["micro"]   # noqa: E731
     assert one() == 1_000_000 and one(recipients=3) == 1_000_000 and one(extras={"qr": 1, "view_only": 1}) == 1_000_000      # Standard
-    assert one(pay={"mode": "each", "price": "10", "to": "0x" + "5e" * 20, "buyers": 2}) == 1_000_000                         # selling: Standard
+    assert one(pay={"mode": "each", "price": "10", "to": "0x" + "5e" * 20, "buyers": 2}) == 0                                 # selling: nothing upfront for 30 days
     assert one(holders=3, need=2) == 5_000_000 and one(collect={"seats": 2}) == 5_000_000 and one(extras={"record": 1}) == 5_000_000   # Advanced
     assert client.post(API + "/quote", headers=H, json={"plain": 100}).json()["micro"] == 0                                   # Free
 
@@ -408,7 +408,9 @@ def test_a_seller_is_paid_through_their_split_and_nothing_is_charged_upfront(tmp
     lim = client.get(API + "/limits").json()["paid"]
     assert lim["sale"]["fee_bps"] == 250 and lim["sale"]["factory"] == FACTORY
     q = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, "pay": pay}).json()
-    assert q["micro"] == 1_000_000 and len(q["lines"]) == 1               # 30 days is a Standard send; the price adds nothing
+    assert q["micro"] == 0                                                # selling: 30 days on the free size is paid by the share of each sale
+    big = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 90 * 86400, "pay": pay}).json()
+    assert big["micro"] > 0                                              # keeping it longer is still charged
     week = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 7 * 86400, "pay": pay, "summary": send.b64u(b"s")}).json()
     assert week["micro"] == 0                                             # a price does not change the level: a small 7-day sale lists free
     (tmp_path / "c").mkdir()
@@ -565,3 +567,59 @@ def test_a_new_share_is_for_new_sales_and_a_running_sale_keeps_its_own(tmp_path,
     st_new = client.post(API + f"/files/{new}/status", json=owner.sign("status", new), headers=H).json()["paylock"]
     assert (st_old["term"], st_old["fee_bps"], st_old["to"]) == (0, 500, split(0))
     assert (st_new["term"], st_new["fee_bps"], st_new["to"]) == (1, 400, split(1))
+
+
+def test_ads_run_only_on_their_own_address_and_only_with_free_sends(tmp_path, monkeypatch):
+    monkeypatch.setenv("INNERNET_SEND_ALL_RULES", "1"); monkeypatch.setenv("INNERNET_SEND_NETWORK", SEPOLIA)   # noqa: E702
+    monkeypatch.setenv("INNERNET_ADMIN_USER", "shakeel"); monkeypatch.setenv("INNERNET_ADMIN_PASSWORD", "a-long-admin-password-123")   # noqa: E702
+    from innernet2.registry_service.config import Settings as S
+    monkeypatch.setenv("INNERNET_REGISTRY_ORIGIN", ORIGIN)
+    for bad in ("http://ads.example.com", "https://ads.example.com/path", ORIGIN):
+        monkeypatch.setenv("INNERNET_SEND_AD_ORIGIN", bad)
+        with pytest.raises(SystemExit):
+            S.from_env()
+    monkeypatch.delenv("INNERNET_SEND_AD_ORIGIN")
+    s = settings(tmp_path, split_factory={SEPOLIA: FACTORY}); s.ad_origin = "https://ads.innernetcorp.test"   # noqa: E702
+    client = TestClient(create_app(s, rpc=FakeChain(), connect=lambda h, p, t: 3.0), base_url=ORIGIN)
+    AD = {"host": "ads.innernetcorp.test"}
+    page = client.get("/registry/send")
+    assert "frame-src https://ads.innernetcorp.test" in page.headers["content-security-policy"] and page.headers["x-frame-options"] == "DENY"
+    assert client.get("/registry/send/api/ad-frame", headers=AD).status_code == 404                  # nothing set yet
+    assert client.post("/registry/api/admin/login/password", json={"user": "shakeel", "password": "a-long-admin-password-123"}, headers=H).status_code == 200
+    assert client.post("/registry/api/admin/ads", json={"on": True, "code": "", "size": "300x250"}, headers=H).status_code == 422
+    assert client.post("/registry/api/admin/ads", json={"on": True, "code": "x", "size": "1x1"}, headers=H).status_code == 422
+    code = '<div id="net">an ad</div><script src="https://ads.network.example/tag.js"></script>'
+    got = client.post("/registry/api/admin/ads", json={"on": True, "code": code, "size": "320x100"}, headers=H).json()["ads"]
+    assert got["on"] and (got["w"], got["h"]) == (320, 100) and got["origin"] == "https://ads.innernetcorp.test"
+    # the ad code is served on the ad address only, may be framed by the app only, and nothing else answers there
+    frame = client.get("/registry/send/api/ad-frame", headers=AD)
+    assert frame.status_code == 200 and code in frame.text
+    assert frame.headers["content-security-policy"] == f"frame-ancestors {ORIGIN}" and "x-frame-options" not in frame.headers
+    assert client.get("/registry/send/api/ad-frame").status_code == 404                              # never on the app's own address
+    for path in ("/registry/send", "/registry/admin", "/registry/send/api/limits", "/registry/api/admin/ads", "/registry/v1/config"):
+        assert client.get(path, headers=AD).status_code == 404, path
+    assert client.get("/registry/api/admin/ads").json()["ads"]["shown"] == 1
+    # free sends carry the box; a priced one does not
+    owner = Device()
+    free, _ = make(client, owner)
+    box = info(client, free).json()["ad"]
+    assert box == {"src": "https://ads.innernetcorp.test/registry/send/api/ad-frame", "w": 320, "h": 100}
+    assert client.get(API + "/limits").json()["paid"]["ad"] == box
+    sold, _ = make(client, owner, keep=30 * 86400, max_opens=0, pay={"mode": "each", "price": "2", "to": "0x" + "5e" * 20, "buyers": 1})
+    assert "ad" not in info(client, sold).json() or info(client, sold).json()["ad"] is None
+    client.post("/registry/api/admin/ads", json={"on": False, "code": code, "size": "320x100"}, headers=H)
+    assert info(client, free).json()["ad"] is None and client.get("/registry/send/api/ad-frame", headers=AD).status_code == 404
+
+
+def test_the_store_never_takes_the_disks_reserve(tmp_path, monkeypatch):
+    import shutil
+    from collections import namedtuple
+    monkeypatch.setenv("INNERNET_SEND_TOTAL_GB", "9999999999")
+    client = TestClient(create_app(settings(tmp_path), rpc=FakeChain(), connect=lambda h, p, t: 3.0), base_url=ORIGIN)
+    du = namedtuple("du", "total used free")
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: du(100 << 30, 0, (5 << 30) + 1000))       # 5 GB free, 5 GB reserve on a 100 GB disk
+    owner = Device()
+    with pytest.raises(AssertionError):
+        make(client, owner, plain=2000)
+    monkeypatch.setattr(shutil, "disk_usage", lambda p: du(100 << 30, 0, 6 << 30))
+    make(client, owner, plain=2000)

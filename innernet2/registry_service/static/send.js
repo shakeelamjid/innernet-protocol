@@ -3,7 +3,7 @@
    The six steps on screen are the steps this code takes, in this order. */
 (function () {
   'use strict';
-  const C = window.InnernetSend, St = window.InnernetSendStore, W = window.InnernetWallet;
+  const C = window.InnernetSend, St = window.InnernetSendStore, W = window.InnernetWallet, A = window.InnernetAcct, AUI = window.InnernetAcctUI;
   const $ = function (id) { return document.getElementById(id); };
   const calm = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
   let lim = null, busy = false, picked = null, timer = null, quoted = { micro: 0, lines: [], total: '0' }, stopPay = null;
@@ -193,9 +193,19 @@
     ['first', 'First to open wins', 'Sent to many, opens for one.'],
     ['custody', 'Evidence or sample custody', 'Handed from person to person, every hand recorded.'],
     ['sign', 'Sign a contract', 'Each party reads it, signs with their own key, and everyone gets a signed record.'],
-    ['year', 'Keep it a year', 'Long storage with take-back and a read receipt.']];
+    ['year', 'Keep it a year', 'Long storage with take-back and a read receipt.'],
+    ['password', 'Send a password or login', 'Opens once, then it is gone. Free.'],
+    ['idcopy', 'Send an ID or passport copy', 'Shown on screen only, for a few minutes. It cannot be saved from the page.'],
+    ['quote', 'Send a quotation or price list', 'Opens until a date you set. You see when it was read.'],
+    ['hr', 'Send a salary slip or HR letter', 'Only the person you name can open it, and you get a receipt.'],
+    ['report', 'Send a lab or medical report', 'For one named person, opened once, with a receipt.'],
+    ['request', 'Ask for documents', 'Your client uploads what you ask for, sealed to you, by a deadline.'],
+    ['jobs', 'Collect job applications', 'Applicants answer your questions and attach files. All open together after closing.'],
+    ['release', 'Release at a set time to many', 'An exam paper or a result: nobody can open it before the time.'],
+    ['deliver', 'Deliver work after payment', 'Your client pays your wallet, then the work opens. Made for freelancers.'],
+    ['proof', 'Prove I had this on this date', 'A signed, dated record that this exact file existed, without showing it.']];
   /* How each use presents itself: its group on the home screen, and the words of its setup screen. */
-  const GROUPS = [['send', 'Send something'], ['hold', 'Hold it until the right moment'], ['collect', 'Collect from others'], ['sell', 'Sell']];
+  const GROUPS = [['everyday', 'Everyday'], ['send', 'Send something'], ['hold', 'Hold it until the right moment'], ['collect', 'Collect from others'], ['sell', 'Get paid']];
   const INFO = {
     burn: ['send'], until: ['send', 'Seal it until a date', 'The keeper will not release its key part before the time you set, to anyone.'],
     first: ['send', 'First to open wins', 'Send the same link to many people. It opens for the first one and for nobody after.'],
@@ -214,7 +224,9 @@
     sign: ['collect', 'Get a document signed', 'Each party opens the document, signs it with their own key, and everyone can check every signature.', 'The document to be signed', 'Paste the text, or switch to a file.'],
     sell: ['sell', 'Sell a file or a report', 'Set a price and your wallet. The reader pays and it opens. A small share of each sale is the only selling fee.'],
     crowd: ['sell', 'Funded release', 'It opens for everyone once a total has been paid to your wallet.'],
-    feed: ['sell', 'Paid updates', 'Readers pay per period. You post new versions behind the same link.'] };
+    feed: ['sell', 'Paid updates', 'Readers pay per period. You post new versions behind the same link.'],
+    password: ['everyday'], idcopy: ['everyday'], quote: ['everyday'], hr: ['everyday'], report: ['everyday'],
+    request: ['collect'], jobs: ['collect'], release: ['hold'], deliver: ['sell'], proof: ['send'], burn: ['everyday'] };
   let using = null;
   function setUse(name) {
     using = name;
@@ -226,22 +238,190 @@
     $('text').placeholder = i[4] || '';
     if (i[3] && !picked) { document.querySelector('input[name=kind][value=note]').checked = true; $('file-box').hidden = true; $('note-box').hidden = false; }
   }
+  /* Tailored wizards: each use asks only its own questions, then the same sealing runs underneath.
+     Field types: content (file, note or either), text, area, names, number, date, usdc, wallet, select, check. */
+  const IN = function (d) { return local(Math.floor(Date.now() / 1000) + d * 86400); };
+  const QUICK = {
+    burn: { fields: [{ t: 'content', mode: 'either', label: 'What are you sending?' }] },
+    password: { fields: [{ t: 'content', mode: 'note', label: 'The password or login', ph: 'Website, username and password' }] },
+    idcopy: { fields: [{ t: 'content', mode: 'file', label: 'The ID or passport copy (a photo or PDF)' }, { t: 'number', id: 'mins', label: 'Visible for how many minutes after opening', value: 5, min: 1, max: 60 }],
+      apply: function (v) { tick('o-viewonly', 'o-timer', 'o-receipt'); $('o-timer-min').value = v.mins; } },
+    quote: { fields: [{ t: 'content', mode: 'file', label: 'The quotation or price list' }, { t: 'text', id: 'to', label: 'For whom (shown on the receipt you get)', ph: 'Customer name', opt: true },
+      { t: 'date', id: 'until', label: 'It can be opened until', days: 14 }, { t: 'number', id: 'opens', label: 'How many times it may be opened', value: 3, min: 1, max: 50 }],
+      apply: function (v) { pickTerm(30); tick('o-win-b', 'o-receipt'); $('o-until').value = v.until; setOpens(v.opens); if (v.to) $('note').value = 'For ' + v.to; } },
+    hr: { fields: [{ t: 'content', mode: 'file', label: 'The salary slip or letter' }, { t: 'text', id: 'who', label: 'Employee’s name. Only they get a PIN to open it.', ph: 'Full name' }],
+      apply: function (v) { pickTerm(30); lockIs('named'); $('o-rnames').value = v.who; tick('o-receipt'); } },
+    report: { fields: [{ t: 'content', mode: 'file', label: 'The report' }, { t: 'text', id: 'who', label: 'Patient’s name. Only they get a PIN to open it.', ph: 'Full name' }],
+      apply: function (v) { pickTerm(30); lockIs('named'); $('o-rnames').value = v.who; tick('o-receipt'); } },
+    request: { base: 'inbox', fields: [{ t: 'content', mode: 'note', label: 'What your client sees when they open your link', ph: 'Please upload your ID and last three bank statements here.' },
+      { t: 'names', id: 'need', label: 'What they should send, one per line', ph: 'ID copy\nBank statement', value: 'Your name\nWhat this is' }, { t: 'date', id: 'until', label: 'Deadline', days: 7 }],
+      apply: function (v) { pickTerm(30); setFields(lines('q-need', 12)); tick('o-win-b'); $('o-until').value = v.until; } },
+    jobs: { base: 'tender', fields: [{ t: 'content', mode: 'either', label: 'The job description' },
+      { t: 'names', id: 'qs', label: 'Your questions, one per line', value: 'Full name\nEmail or phone\nYears of experience\nWhy you' }, { t: 'date', id: 'close', label: 'Applications close, and then all open together', days: 14 },
+      { t: 'number', id: 'seats', label: 'At most how many applicants', value: 50, min: 2, max: 200 }],
+      apply: function (v) { setFields(lines('q-qs', 12)); $('o-after').value = v.close; $('o-seats').value = v.seats; $('o-attach').checked = true; $('o-files').value = '1'; } },
+    until: { fields: [{ t: 'content', mode: 'either', label: 'What are you sealing?' }, { t: 'date', id: 'after', label: 'It opens after', days: 7 }],
+      apply: function (v) { $('o-after').value = v.after; } },
+    release: { base: 'until', fields: [{ t: 'content', mode: 'either', label: 'The paper or result' }, { t: 'date', id: 'after', label: 'Nobody can open it before', days: 1 },
+      { t: 'number', id: 'opens', label: 'How many people may open it', value: 30, min: 2, max: 1000 }],
+      apply: function (v) { $('o-after').value = v.after; setOpens(v.opens); } },
+    first: { fields: [{ t: 'content', mode: 'either', label: 'What goes to the first one to open it?' }] },
+    year: { fields: [{ t: 'content', mode: 'either', label: 'What should be kept for a year?' }] },
+    glass: { fields: [{ t: 'content', mode: 'note', label: 'The emergency credentials', ph: 'Account, password, recovery steps' }, { t: 'number', id: 'mins', label: 'Visible for how many minutes', value: 5, min: 1, max: 60 }],
+      apply: function (v) { $('o-timer-min').value = v.mins; } },
+    seal: { fields: [{ t: 'content', mode: 'file', label: 'The certificate or original' }, { t: 'text', id: 'dom', label: 'Your website, shown as the issuer (optional)', ph: 'example.com', opt: true }],
+      apply: function (v) { if (v.dom) $('o-origin-dom').value = v.dom; else $('o-origin').checked = false; } },
+    proof: { fields: [{ t: 'content', mode: 'file', label: 'The file to prove' }],
+      apply: function () { pickTerm(365); tick('o-record'); } },
+    custody: { fields: [{ t: 'content', mode: 'either', label: 'What is handed on?' }] },
+    joint: { fields: [{ t: 'content', mode: 'either', label: 'What is held jointly?' }, { t: 'names', id: 'names', label: 'Who holds a key, one per line', value: '' , ph: 'Person 1\nPerson 2\nPerson 3' },
+      { t: 'number', id: 'need', label: 'How many of them must add their key', value: 2, min: 2, max: 20 }],
+      apply: function (v) { $('o-names').value = v.names; $('o-need').value = v.need; $('o-all').checked = Number(v.need) >= lines('o-names', 20).length; } },
+    gone: { fields: [{ t: 'content', mode: 'either', label: 'What should they get if you go silent?' }, { t: 'names', id: 'names', label: 'Who gets a key, one per line', ph: 'Person 1\nPerson 2' },
+      { t: 'number', id: 'every', label: 'You check in every how many days', value: 30, min: 1, max: 90 }],
+      apply: function (v) { $('o-names').value = v.names; $('o-every').value = v.every; $('o-need').value = Math.max(1, Math.min(2, lines('o-names', 20).length)); } },
+    succession: { fields: [{ t: 'content', mode: 'either', label: 'What is passed down?' }, { t: 'names', id: 'names', label: 'Who, in order, one per line', ph: 'First person\nSecond person' },
+      { t: 'number', id: 'days', label: 'Days each person has to claim it', value: 7, min: 1, max: 90 }],
+      apply: function (v) { $('o-rnames').value = v.names; $('o-succ-days').value = v.days; } },
+    board: { fields: [{ t: 'content', mode: 'either', label: 'The secret' }, { t: 'names', id: 'names', label: 'Approvers, one per line', ph: 'Approver 1\nApprover 2\nApprover 3' },
+      { t: 'number', id: 'need', label: 'How many must approve', value: 2, min: 1, max: 10 }],
+      apply: function (v) { $('o-anames').value = v.names; $('o-aneed').value = v.need; } },
+    tender: { fields: [{ t: 'content', mode: 'either', label: 'The tender notice or terms' }, { t: 'date', id: 'close', label: 'Bids open together at', days: 14 },
+      { t: 'number', id: 'seats', label: 'At most how many bidders', value: 5, min: 2, max: 200 }],
+      apply: function (v) { $('o-after').value = v.close; $('o-seats').value = v.seats; } },
+    inbox: { fields: [{ t: 'content', mode: 'note', label: 'What people see when they open your link', ph: 'Please send your signed forms and ID here.' }] },
+    vote: { fields: [{ t: 'content', mode: 'note', label: 'Your question', ph: 'Should we move the meeting to Friday?' }, { t: 'names', id: 'opts', label: 'Choices, one per line', value: 'Yes\nNo\nAbstain' },
+      { t: 'date', id: 'close', label: 'Voting closes, and answers open together, at', days: 3 }, { t: 'number', id: 'seats', label: 'At most how many voters', value: 20, min: 2, max: 200 }],
+      apply: function (v) { setFields([{ q: 'Your answer', type: 'choice', opts: lines('q-opts', 12), req: true }]); $('o-after').value = v.close; $('o-seats').value = v.seats; } },
+    swap: { fields: [{ t: 'content', mode: 'note', label: 'What is this exchange about?', ph: 'Signed copies of the agreement' }] },
+    sign: { fields: [{ t: 'content', mode: 'either', label: 'The document to sign' }, { t: 'number', id: 'seats', label: 'How many people sign', value: 2, min: 2, max: 50 }],
+      apply: function (v) { $('o-seats').value = v.seats; } },
+    sell: { fields: [{ t: 'content', mode: 'file', label: 'The file you are selling' }, { t: 'usdc', id: 'price', label: 'Price per reader, USDC', value: '5' },
+      { t: 'wallet', id: 'to', label: 'Your wallet on Base, where readers pay' }, { t: 'number', id: 'buyers', label: 'At most how many readers', value: 100, min: 1, max: 1000 }],
+      apply: function (v) { $('o-pay-price').value = v.price; $('o-pay-to').value = v.to; $('o-pay-buyers').value = v.buyers; } },
+    deliver: { base: 'sell', fields: [{ t: 'content', mode: 'file', label: 'The finished work' }, { t: 'usdc', id: 'price', label: 'Your fee, USDC', value: '50' },
+      { t: 'wallet', id: 'to', label: 'Your wallet on Base, where your client pays' }],
+      apply: function (v) { $('o-pay-price').value = v.price; $('o-pay-to').value = v.to; $('o-pay-buyers').value = 1; } },
+    crowd: { fields: [{ t: 'content', mode: 'file', label: 'What is released when funded' }, { t: 'usdc', id: 'target', label: 'Total to raise, USDC', value: '500' },
+      { t: 'usdc', id: 'least', label: 'Least one person can put in, USDC', value: '5' }, { t: 'wallet', id: 'to', label: 'Your wallet on Base' }],
+      apply: function (v) { $('o-pay-target').value = v.target; $('o-pay-price').value = v.least; $('o-pay-to').value = v.to; } },
+    feed: { fields: [{ t: 'content', mode: 'file', label: 'The first edition' }, { t: 'usdc', id: 'price', label: 'Price per period, USDC', value: '3' },
+      { t: 'number', id: 'every', label: 'A period is how many days', value: 30, min: 1, max: 365 }, { t: 'wallet', id: 'to', label: 'Your wallet on Base' }],
+      apply: function (v) { $('o-pay-price').value = v.price; $('o-pay-period').value = v.every; $('o-pay-to').value = v.to; } }
+  };
+  function tick() { Array.prototype.forEach.call(arguments, function (id) { $(id).checked = true; }); }
+  function lockIs(v) { document.querySelector('input[name=lock][value=' + v + ']').checked = true; }
+  function pickTerm(d) { document.querySelectorAll('input[name=term]').forEach(function (r) { r.checked = false; }); termDays = d; }
+  function setOpens(n) { n = Number(n) || 1; $('o-many').checked = n > 1; $('o-any').checked = false; $('o-opens').value = Math.max(2, n); }
+  let quickOn = null;
+  function quick(name) {
+    const q = QUICK[name];
+    quickOn = name;
+    const box = $('q-fields'); box.textContent = '';
+    say('q-msg', '');
+    q.fields.concat([{ t: 'text', id: 'from', label: 'Your name, shown to the receiver', from: true }]).forEach(function (f) {
+      const id = 'q-' + f.id, wrap = el('div', null, 'q-field');
+      if (f.t === 'content') {
+        wrap.append(el('label', f.label, 'label'));
+        const seg = el('div', null, 'seg'); seg.setAttribute('role', 'radiogroup');
+        const fileBox = el('div', null, 'q-file'), noteBox = el('div');
+        const fi = el('input'); fi.type = 'file'; fi.id = 'q-file'; fi.className = 'field file-field';
+        fi.addEventListener('change', function () { pick(fi.files[0] || null); });
+        const ta = el('textarea', null, 'field area'); ta.id = 'q-text'; ta.rows = 5; ta.placeholder = f.ph || '';
+        ta.addEventListener('input', function () { $('text').value = ta.value; requote(); });
+        fileBox.append(fi, el('p', 'Up to ' + round(lim.max_bytes) + ' free' + (lim.paid.on ? ', up to ' + round(lim.paid.max_bytes) + ' paid.' : '.'), 'note'));
+        noteBox.append(ta);
+        function mode(m) {
+          const r = document.querySelector('input[name=kind][value=' + m + ']'); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true }));
+          fileBox.hidden = m !== 'file'; noteBox.hidden = m !== 'note'; requote();
+        }
+        if (f.mode === 'either') {
+          [['file', 'A file'], ['note', 'A note']].forEach(function (x, i) {
+            const l = el('label'), r = el('input'); r.type = 'radio'; r.name = 'q-kind'; r.value = x[0]; r.checked = i === 0;
+            r.addEventListener('change', function () { mode(x[0]); }); l.append(r, el('span', x[1])); seg.append(l);
+          });
+          wrap.append(seg);
+        }
+        wrap.append(fileBox, noteBox);
+        mode(f.mode === 'note' ? 'note' : 'file');
+      } else if (f.t === 'select') {
+        wrap.append(el('label', f.label, 'label'));
+        const sel = el('select', null, 'field'); sel.id = id;
+        f.opts.forEach(function (o) { const op = el('option', o[1]); op.value = o[0]; sel.append(op); }); sel.value = f.value;
+        wrap.append(sel);
+      } else {
+        const lab = el('label', f.label, 'label'); lab.htmlFor = id; wrap.append(lab);
+        const inp = el(f.t === 'names' || f.t === 'area' ? 'textarea' : 'input', null, 'field' + (f.t === 'names' || f.t === 'area' ? ' area' : '') + (f.t === 'wallet' ? ' mono' : ''));
+        inp.id = id;
+        if (f.t === 'number') { inp.type = 'number'; inp.min = f.min; inp.max = f.max; inp.value = f.value; inp.className += ' num'; }
+        else if (f.t === 'date') { inp.type = 'datetime-local'; inp.value = IN(f.days); }
+        else if (f.t === 'usdc') { inp.inputMode = 'decimal'; inp.value = f.value || ''; }
+        else if (f.t === 'wallet') { inp.placeholder = '0x…'; inp.spellcheck = false; inp.autocomplete = 'off'; }
+        else if (f.t === 'names') { inp.rows = 4; inp.value = f.value || ''; inp.placeholder = f.ph || ''; }
+        else { inp.placeholder = f.ph || ''; inp.maxLength = f.from ? 60 : 200; if (f.from) { inp.value = $('from').value; inp.autocomplete = 'name'; } }
+        inp.addEventListener('input', quickLive);
+        wrap.append(inp);
+      }
+      box.append(wrap);
+    });
+    $('q-acct').append($('ac-box'));
+    $('form').hidden = true; $('quick').hidden = false; $('done').hidden = true; $('work').hidden = true; $('levels').hidden = true; $('use-name').hidden = true;
+    quickApply(false); requote();
+  }
+  function quickValues(strict) {
+    const q = QUICK[quickOn], v = {};
+    for (const f of q.fields) {
+      if (f.t === 'content') continue;
+      const e = $('q-' + f.id), val = (e.value || '').trim();
+      if (!strict) { v[f.id] = val; continue; }
+      if (!val && !f.opt) return { error: 'Fill in: ' + f.label.replace(/\.$/, '') + '.' };
+      if (f.t === 'wallet' && !/^0x[0-9a-fA-F]{40}$/.test(val)) return { error: 'A wallet address is 0x and 40 characters.' };
+      if (f.t === 'usdc' && !(Number(val) > 0)) return { error: f.label + ': an amount above 0.' };
+      if (f.t === 'names' && lines('q-' + f.id, 20).length < (f.id === 'names' && quickOn !== 'succession' ? 2 : 1)) return { error: f.label + ': at least ' + (f.id === 'names' && quickOn !== 'succession' ? 2 : 1) + '.' };
+      if (f.t === 'date' && new Date(val).getTime() < Date.now()) return { error: f.label + ': a time in the future.' };
+      v[f.id] = val;
+    }
+    return { v: v };
+  }
+  function quickApply(strict) {
+    const q = QUICK[quickOn], got = quickValues(strict);
+    if (got.error) return got.error;
+    const keepText = $('text').value, keepKind = kind();
+    recipe(q.base || quickOn); setUse(quickOn);
+    const r = document.querySelector('input[name=kind][value=' + keepKind + ']'); r.checked = true;
+    $('text').value = keepText;
+    if (q.apply) { try { q.apply(got.v); } catch (e) { if (strict) return e.message; } }
+    $('from').value = ($('q-from').value || '').trim();
+    tidy();
+    return '';
+  }
+  function quickLive() { if (quickOn) { quickApply(false); requote(); } }
+  function full() {                                         // the tailored questions, carried into the full settings
+    if (quickOn) quickApply();
+    quickOn = null;
+    document.querySelector('.wz[data-title=Review] .meter').before($('ac-box'));
+    $('quick').hidden = true; $('form').hidden = false; $('use-name').hidden = false; $('levels').hidden = !lim.paid.on; if (wizard.go) wizard.go(0); requote();
+  }
+
   function view(name) {
     document.querySelectorAll('[data-view]').forEach(function (v) { v.hidden = v.dataset.view !== name; });
-    ['new', 'sends', 'home'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === name); });
+    ['new', 'sends', 'home', 'account'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === name); });
     window.scrollTo(0, 0);
   }
   function route() {
     const h = location.hash.replace('#', '');
     if (busy && h !== 'new') return;
     if (h === 'sends') { view('sends'); renderSent(); }
+    else if (h === 'account') { view('account'); AUI.render(); }
     else if (h === 'new') { if (!using && !$('done').hidden) { /* the result of the last send stays on screen */ } view('new'); }
     else view('home');
   }
-  function choose(name) {                                  // start a send from a use (or a plain one)
+  function choose(name, wantFull) {                        // start a send from a use (or a plain one); wantFull skips the tailored form
     if (busy) return;
     $('done').hidden = true; $('work').hidden = true; $('form').hidden = false;
-    recipe(name || 'burn'); setUse(name); if (wizard.go) wizard.go(0);
+    recipe((QUICK[name] && QUICK[name].base) || name || 'burn'); setUse(name);
+    if (name && QUICK[name] && !wantFull) quick(name);
+    else { quickOn = null; $('quick').hidden = true; $('use-name').hidden = false; document.querySelector('.wz[data-title=Review] .meter').before($('ac-box')); if (wizard.go) wizard.go(0); }
     if (location.hash !== '#new') location.hash = '#new'; else view('new');
   }
   function recipe(name) {
@@ -285,7 +465,11 @@
   function requote() {
     clearTimeout(timer);
     tidy();
-    timer = setTimeout(async function () {
+    timer = setTimeout(doQuote, 200);
+  }
+  async function quoteNow() { clearTimeout(timer); tidy(); await doQuote(); }
+  async function doQuote() {
+    {
       const c = content();
       try {
         quoted = await (await St.api('POST', '/quote', Object.assign({ plain: (c && c.size) || 1, kind: kind() }, allOpts()))).json();
@@ -294,6 +478,8 @@
       $('meter-lines').textContent = '';
       quoted.lines.forEach(function (l) { const li = el('li'); li.append(el('span', l.label), el('span', St.usdc(l.usdc))); $('meter-lines').append(li); });
       $('meter-total').textContent = quoted.micro ? St.usdc(quoted.total) + ' USDC' : 'Free';
+      $('q-cost').textContent = quoted.micro ? St.usdc(quoted.total) + ' USDC' + (quoted.lines.length ? ' \u2014 ' + quoted.lines.map(function (l) { return l.label.split(':')[0]; }).join(', ') : '') : 'Free';
+      $('q-go').textContent = quoted.micro ? ($('ac-pay') && !$('ac-box').hidden && !$('ac-pay-box').hidden && $('ac-pay').checked ? 'Pay ' + St.usdc(quoted.total) + ' USDC from the balance, then seal and send' : 'Pay ' + St.usdc(quoted.total) + ' USDC, then seal and send') : 'Seal and send, free';
       $('go').textContent = quoted.micro ? 'Pay ' + St.usdc(quoted.total) + ' USDC, then seal and send' : 'Seal and send, free';
       $('wz-sum').textContent = quoted.error ? '' : quoted.micro ? 'So far: ' + St.usdc(quoted.total) + ' USDC' : 'So far: free';
       $('review').textContent = '';
@@ -302,13 +488,57 @@
         .concat(commentary(allOpts(), Math.floor(Date.now() / 1000) + term() * 86400))
         .forEach(function (t) { $('review').append(el('li', t)); });
       $('go').disabled = busy || !!quoted.error;
-    }, 200);
+      acctBox();
+    }
+  }
+  /* Signed in: pay from the balance, and show the receiver which account sent it. */
+  function acctBox() {
+    const me = A.me(), on = signedIn();
+    $('ac-box').hidden = !on;
+    if (!on) return;
+    const bal = Number(me.balance || 0), need = quoted && quoted.micro ? Number(quoted.total) : 0, enough = bal >= need;
+    $('ac-pay-box').hidden = !need;
+    $('ac-pay-l').textContent = me.kind === 'member' ? 'Pay from ' + me.company_display + '\u2019s balance (' + bal.toFixed(2) + ' USDC left)' : 'Pay from my balance (' + bal.toFixed(2) + ' USDC)';
+    $('ac-pay').disabled = !enough; if (!enough) $('ac-pay').checked = false;
+    $('ac-pay-note').textContent = enough ? '' : 'Not enough balance for this send. Add balance on your account page, or pay by wallet.';
+    const shown = me.kind === 'person' ? '@' + me.name : me.name;
+    $('ac-show-l').textContent = 'Show the receiver it came from ' + shown + (me.verified ? ' \u2713' : '');
+    if (!$('ac-show').dataset.touched) $('ac-show').checked = me.kind !== 'person';
+    if (need && $('ac-pay').checked && enough) $('go').textContent = 'Pay ' + St.usdc(quoted.total) + ' USDC from the balance, then seal and send';
   }
 
   const codes = {};                                       // send id -> its sender key, which works from any device
+  /* Save a record on this device and, when signed in, sealed in the account too. */
+  async function remember(rec) {
+    const me = A.me();
+    if (me && A.unlocked()) rec.acct = me.name;
+    await St.remember(rec);
+    if (me && A.unlocked()) A.push([rec]).catch(function () { /* saved here; it goes up at the next sync */ });
+  }
+  function signedIn() { const me = A.me(); return !!(me && !me.must_change); }
+  function acctHeaders() { return signedIn() ? { 'X-Acct': '1' } : undefined; }
+  /* Bring the account's saved sends to this device, and this device's to the account. */
+  async function sync() {
+    const me = A.me();
+    if (!me || !A.unlocked()) return;
+    const here = await St.sent(), have = {};
+    here.forEach(function (r) { have[r.id] = r; });
+    const there = await A.pull().catch(function () { return []; });
+    const up = [], thereIds = {};
+    there.forEach(function (r) { thereIds[r.id] = 1; });
+    for (const r of there) if (!have[r.id]) { r.acct = me.name; await St.remember(r); }
+    for (const r of here) if (!thereIds[r.id]) { r.acct = me.name; await St.remember(r); up.push(r); }
+    await A.push(up).catch(function () {});
+    renderSent();
+  }
+  /* Signing out takes the account's records off this device; they stay in the account. */
+  async function dropAccountRecords() {
+    for (const r of await St.sent()) if (r.acct) await St.forget(r.id);
+    renderSent();
+  }
   async function proof(id, action) { return Object.assign(await C.signRequest(await St.deviceKey(), action, id), codes[id] ? { code: codes[id] } : {}); }
-  async function act(id, action, extra) {
-    return (await St.api('POST', '/files/' + id + '/' + action, Object.assign(await proof(id, action), extra || {}))).json();
+  async function act(id, action, extra, headers) {
+    return (await St.api('POST', '/files/' + id + '/' + action, Object.assign(await proof(id, action), extra || {}), headers)).json();
   }
   /* The sender's own copy of the record, sealed under the sender key and left with the keeper. */
   async function savePack(rec) {
@@ -414,7 +644,7 @@
     const got = await (await St.api('POST', '/files/' + id + '/pack', { code: code })).json();
     const data = await C.openSmall(await C.subKey(C.unb64u(code), id, 'pack'), id, 'pack', got.pack);
     if (data.box) await St.boxImport(id, data.box);
-    await St.remember(data.rec);
+    await remember(data.rec);
   }
 
   /* Show the payment box and wait until the keeper sees the payment on the chain. */
@@ -598,8 +828,9 @@
       owner_pub: await C.publicRaw(device), keeper_share: C.b64u(share),
       preview: await C.sealSmall(keys.preview, id, 'preview', { from: from, note: $('note').value.trim() }),
       meta: await C.sealSmall(contentKey, id, 'meta', { name: c.name, type: c.type, size: c.size, kind: c.kind, mark: from,
-        rich: c.kind === 'note' ? fmt() : 0, view_only: ex.view_only || 0, view_secs: ex.view_secs || 0, presence: ex.presence || 0, card: ex.card || '' })
-    }, o))).json();
+        rich: c.kind === 'note' ? fmt() : 0, view_only: ex.view_only || 0, view_secs: ex.view_secs || 0, presence: ex.presence || 0, card: ex.card || '' }),
+      from_balance: signedIn() && !$('ac-pay-box').hidden && $('ac-pay').checked, show_account: signedIn() && $('ac-show').checked
+    }, o), acctHeaders())).json();
     const link = base + C.b64u(secret) + (ex.pin_in_link ? '.' + pin : '');
     if (ex.origin) art.origin = { domain: ex.origin, line: await C.publicRaw(device) };
     if (ex.qr) art.qr = 1;
@@ -607,7 +838,7 @@
     const shared = joint ? base + joint.link : link;
     const rec = { id: id, name: c.name, kind: c.kind, size: c.size, created_at: Math.floor(Date.now() / 1000), expires_at: made.expires_at, link: link, shared: shared, pin: pin,
       parts: parts, rules: o, links: links, art: art, from: from, line: $('note').value.trim(), code: C.b64u(control), manage: location.origin + St.BASE + '/send?m=' + id + '#' + C.b64u(control), recover: null, open_link: !!ex.pin_in_link, named: !!art.pins, paid: made.pay ? made.pay.amount : null };
-    await St.remember(rec);
+    await remember(rec);
     codes[id] = rec.code; await savePack(rec);
     film.beat('rules', filmRules.length === 1 ? 'Your rule' : 'Your ' + filmRules.length + ' rules');
     film.beat('deposit', 'The keeper gets one key piece and these rules');
@@ -648,10 +879,19 @@
     const when = [o.open_after ? 'after ' + St.when(o.open_after) : '', o.approvers ? 'once approved' : '', o.pay ? 'after payment' : '', o.checkin_days ? 'if you stop checking in' : '', fx.device ? 'on a device you approve' : ''].filter(Boolean);
     await film.end((keyPeople.length ? 'Opens when ' + (o.need === o.holders ? 'all ' + o.holders : o.need + ' of ' + o.holders) + ' keys are added together'
       : pinPeople.length ? 'Each person opens it with their own PIN' : fx.pin_in_link ? 'Anyone with the link can open it' : 'Opens with the link and the PIN') + (when.length ? ', ' + when.join(', ') : ''));
-    return { rec: rec, lines: commentary(o, made.expires_at), film: film };
+    return { rec: rec, lines: commentary(o, made.expires_at), film: film, free: !made.pay && !made.paid_from_balance && !o.pay };
   }
 
   function showDone(r) {
+    const adBox = $('done-ad-box'); adBox.textContent = '';
+    $('done-ad').hidden = !(r.free && lim.paid && lim.paid.ad);
+    if (!$('done-ad').hidden) {                       // a free send: the ad box, a frame from a separate address that cannot see this page
+      const a = lim.paid.ad, f = document.createElement('iframe');
+      f.src = a.src; f.width = a.w; f.height = a.h; f.title = 'Advertisement'; f.loading = 'lazy'; f.style.maxWidth = '100%';
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+      f.setAttribute('referrerpolicy', 'no-referrer');
+      adBox.append(f);
+    }
     $('done-film').textContent = ''; if (r.film) $('done-film').append(r.film.el);
     $('link').textContent = r.rec.shared || r.rec.link; $('pin').textContent = C.showPin(r.rec.pin);
     shareBars(r.rec.shared || r.rec.link, C.showPin(r.rec.pin), r.rec.from);
@@ -726,18 +966,34 @@
           const v = await (await St.api('POST', '/files/' + rec.id + '/version', Object.assign(await proof(rec.id, 'version'), { size: file.size + parts * C.TAG, parts: parts, keeper_share: C.b64u(share),
             meta: await C.sealSmall(key, rec.id, 'meta', { name: file.name, type: file.type || 'application/octet-stream', size: file.size, kind: 'file' }) }))).json();
           for (let n = 0; n < parts; n++) await St.put('/files/' + rec.id + '/vparts/' + n, await C.sealPart(key, rec.id, n, parts, new Uint8Array(await file.slice(n * C.PART, (n + 1) * C.PART).arrayBuffer())), { 'X-Send-Upload': v.upload, 'Content-Type': 'application/octet-stream' });
-          rec.name = file.name; rec.size = file.size; await St.remember(rec); await done(); ok();
+          rec.name = file.name; rec.size = file.size; await remember(rec); await done(); ok();
         } catch (e) { bad(e); }
       });
       f.click();
     });
   }
 
+  /* Which section of "Your sends" a record belongs to, from the rules it was sent with. */
+  function groupOf(rec) {
+    const r = rec.rules || {};
+    if (r.pay) return 'sales';
+    if (r.collect) return 'collected';
+    if (r.checkin_days || r.holders || r.succession || r.approvers || (r.open_after && r.open_after > rec.created_at + 60)) return 'held';
+    return 'sends';
+  }
+  const SECTIONS = { sends: 'Sent', held: 'Held until the right moment', collected: 'Collecting from others', sales: 'Selling' };
   async function renderSent() {
-    const list = (await St.sent()).sort(function (a, b) { return b.created_at - a.created_at; });
+    const order = ['held', 'collected', 'sales', 'sends'];
+    const list = (await St.sent()).sort(function (a, b) { return order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)) || b.created_at - a.created_at; });
     $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = list.length ? '(' + list.length + ')' : '';
     $('sent').textContent = '';
+    let section = null;
     list.forEach(function (rec) {
+      if (groupOf(rec) !== section) {
+        section = groupOf(rec);
+        const n = list.filter(function (x) { return groupOf(x) === section; }).length;
+        $('sent').append(el('li', SECTIONS[section] + ' (' + n + ')', 'sent-section'));
+      }
       if (rec.code) codes[rec.id] = rec.code;
       const li = el('li');
       const head = el('div', null, 'sent-head');
@@ -846,7 +1102,7 @@
           const fresh = C.random(32);
           await act(rec.id, 'rekey', { recover_hash: await C.sha256hex(fresh) });
           rec.code = C.b64u(fresh); rec.manage = location.origin + St.BASE + '/send?m=' + rec.id + '#' + rec.code; codes[rec.id] = rec.code;
-          await St.remember(rec); await savePack(rec);
+          await remember(rec); await savePack(rec);
           keyb.textContent = 'Copy sender key';
           state.textContent = 'New sender key made. The old one no longer works anywhere. Use "Copy sender key" to keep the new one.';
         });
@@ -881,7 +1137,7 @@
           }
           if (!Object.keys(d).length) { editor.hidden = true; return; }
           save.disabled = true;
-          try { await act(rec.id, 'edit', d); if (d.preview) { rec.line = f.line.value.trim(); await St.remember(rec); savePack(rec); } editor.hidden = true; await refresh(); }
+          try { await act(rec.id, 'edit', d); if (d.preview) { rec.line = f.line.value.trim(); await remember(rec); savePack(rec); } editor.hidden = true; await refresh(); }
           catch (e) { state.textContent = e.message; }
           save.disabled = false;
         });
@@ -902,7 +1158,12 @@
         if (busy) return;
         busy = true;
         try {
-          const r = await act(rec.id, 'extend', { days: daysMore });
+          let r = null;
+          if (signedIn()) {
+            try { r = await act(rec.id, 'extend', { days: daysMore, from_balance: true }, acctHeaders()); }
+            catch (e) { if (e.status !== 402) throw e; state.textContent = e.message + ' Paying on the chain instead.'; }
+          }
+          if (!r) r = await act(rec.id, 'extend', { days: daysMore });
           if (r.pay) {
             $('six').hidden = true; $('bar').hidden = true; $('film').hidden = true; say('work-msg', '');
             $('work-title').textContent = 'Renew “' + rec.name + '” for ' + r.days + ' more days';
@@ -980,6 +1241,11 @@
       $('off').textContent = 'This browser cannot seal files (it needs a secure https page and a current browser).'; $('off').hidden = false; $('form').hidden = true; return;
     }
     lim = await (await St.api('GET', '/limits')).json();
+    $('ac-pay').addEventListener('change', requote); $('ac-show').addEventListener('change', function () { $('ac-show').dataset.touched = '1'; });
+    AUI.start({ onIn: function () { acctBox(); return sync(); }, onOut: function () { acctBox(); return dropAccountRecords(); }, onChange: function () { acctBox(); } });
+    await A.init().catch(function () { return null; });
+    AUI.setNav();
+    if (signedIn()) sync().catch(function () {});
     if (!lim.on) { $('off').textContent = 'Sending is switched off on this registry for now.'; $('off').hidden = false; $('form').hidden = true; }
     termDays = lim.free_keep / 86400;
     if (lim.paid.on) {
@@ -1045,7 +1311,7 @@
         const data = JSON.parse(await $('imp').files[0].text()), d = await St.deviceKey();
         for (const rec of data.sent || []) {
           if (rec.recover) { try { await St.api('POST', '/files/' + rec.id + '/recover', Object.assign({ code: rec.recover, owner_pub: await C.publicRaw(d) }, await C.signRequest(d, 'recover', rec.id))); } catch (e) { /* ended, or the code was used elsewhere */ } }
-          await St.remember(rec);
+          await remember(rec);
         }
         renderSent();
       } catch (e) { say('msg', 'That is not a backup file.', true); }
@@ -1056,14 +1322,33 @@
     const use = new URLSearchParams(location.search).get('use');
     window.addEventListener('hashchange', route);
     document.querySelectorAll('a[href="#new"]').forEach(function (a) { a.addEventListener('click', function (e) { e.preventDefault(); choose(null); }); });
-    if (use && USES.some(function (u) { return u[0] === use; })) { history.replaceState(null, '', location.pathname); choose(use); }
+    if (use && USES.some(function (u) { return u[0] === use; })) { const wantFull = new URLSearchParams(location.search).get('full') === '1'; history.replaceState(null, '', location.pathname); choose(use, wantFull); }
     else if (location.hash === '#new') choose(null);
     else route();
     $('recipes').addEventListener('click', function (e) { const b = e.target.closest('button'); if (b && !b.disabled) choose(b.dataset.r); });
     if (!lim.paid.on) $('recipes').querySelectorAll('button').forEach(function (b) { b.disabled = ['burn', 'first'].indexOf(b.dataset.r) < 0; });
     $('again').addEventListener('click', function () {
+      quickOn = null; $('quick').hidden = true;
       $('done').hidden = true; $('form').hidden = false; $('form').reset(); $('file-box').hidden = false; $('note-box').hidden = true;
       $('form').reset(); pick(null); say('text-msg', ''); choose(null);
+    });
+    $('q-full').addEventListener('click', full);
+    $('quick').addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      if (busy) return;
+      const err = quickApply(true);
+      if (err) return say('q-msg', err, true);
+      const c = content();
+      if (!c) return say('q-msg', 'Choose a file first.', true);
+      if (!c.size) return say('q-msg', c.kind === 'note' ? 'Write the note first.' : 'That file is empty.', true);
+      if (c.kind === 'note' && (c.words > 500 || c.size > lim.note_bytes)) return say('q-msg', 'A note is at most 500 words. For more, send it as a file.', true);
+      if (!$('from').value.trim()) return say('q-msg', 'Add your name, so the receiver knows who it is from.', true);
+      say('q-msg', 'Checking the price…');
+      await quoteNow();
+      if (quoted.error) return say('q-msg', quoted.error, true);
+      say('q-msg', '');
+      $('quick').hidden = true;
+      $('form').requestSubmit();
     });
     $('form').addEventListener('submit', function (ev) {
       ev.preventDefault();
@@ -1077,7 +1362,7 @@
       if (quoted.error) return say('msg', quoted.error, true);
       busy = true; $('go').disabled = true;
       send(c, allOpts()).then(function (r) { say('msg', ''); showDone(r); })
-        .catch(function (e) { $('work').hidden = true; $('form').hidden = false; say('msg', 'Not sent: ' + e.message, true); })
+        .catch(function (e) { $('work').hidden = true; if (quickOn) { $('quick').hidden = false; say('q-msg', 'Not sent: ' + e.message, true); } else { $('form').hidden = false; say('msg', 'Not sent: ' + e.message, true); } })
         .finally(function () { busy = false; $('go').disabled = false; renderSent(); tally(); });
     });
     pick(null);

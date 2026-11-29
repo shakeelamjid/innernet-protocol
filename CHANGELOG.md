@@ -4,6 +4,18 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- Accounts (ACCT-1, `docs/ACCT1_ACCOUNTS.md`), optional:
+  - People choose an `@username`, a password and get a recovery code once.
+  - Companies use their website as the username and prove it with a TXT record. They add members (`name@domain`) with temporary passwords and per-member limits (USDC a month, apps, GB a month).
+  - The keeper stores only a hash of the sign-in secret and an encrypted vault. It cannot open saved links, PINs or sender keys.
+  - A balance (a number in the books, topped up by QR) pays for sends and automatic renewals. Refunds are asked for in the app and paid by hand from admin → Accounts.
+  - "Your sends" is grouped (sales, collected, held, sent). The receiver sees the sender's username when the sender chooses to show it.
+- Tailored wizards: every use has its own short form, Everyday uses first (password, ID copy, quotation, HR letter, lab report, ask for documents, job applications, release at a set time, deliver after payment, proof, and every earlier use). The form shows the price as you type; "All settings" carries the answers into the full wizard.
+- Selling costs nothing upfront for up to 30 days and the free size; the share of each sale pays for it. Keeping it longer, or a bigger file, is priced as usual.
+- Ads with free sends: the ad network's code (pasted in admin → "Ads and storage") is served only from `INNERNET_SEND_AD_ORIGIN`, a separate host that answers nothing else, and framed by the app in a sandbox (no top navigation, no referrer). Never with paid sends or inside opened content.
+- The receiver page invites the reader to send their own: after opening, while waiting for a set time, and on every screen that ends there.
+- Storage follows the real disk: a send is refused when the disk's free space would fall under a reserve (5% of the disk, 2 to 10 GB), whatever total is configured. Admin shows the space used and left.
+- `INNERnetTermFactory` takes its owner as a constructor argument and can be deployed through the deterministic deployment proxy, so phone wallets (which refuse a transaction with no recipient) can deploy it; phone-wallet transactions carry chain, nonce and gas.
 - `INNERnetTermFactory` (`contracts/INNERnetTerms.sol`): a sales factory whose share the owner wallet can set at any time, for new sales only; a running sale keeps the contract and share it began with (hard cap 10%, not audited). The admin "Send prices" tab deploys it, shows the share in force and sets a new one, all signed in the operator's wallet. The keeper stores each sale's term; "Collect" creates that term's contract when needed.
 - Free size raised to 50 MB (daily free allowance per address 100 MB). A price no longer changes a send's level: selling costs nothing upfront.
 - Sales can go through their own factory (`INNERNET_SALE_FACTORY_BASE`, the same contract deployed with the sales share); each sale remembers its factory. Without it the payout factory is used.

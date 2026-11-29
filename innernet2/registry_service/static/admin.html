@@ -45,6 +45,8 @@
           <button role="tab" data-tab="setups" aria-selected="false">Setups never applied <span id="n-setups"></span></button>
           <button role="tab" data-tab="prices" aria-selected="false">Send prices</button>
           <button role="tab" data-tab="reports" aria-selected="false">Reports <span id="n-reports"></span></button>
+          <button role="tab" data-tab="accounts" aria-selected="false">Accounts</button>
+          <button role="tab" data-tab="ads" aria-selected="false">Ads and storage</button>
           <button role="tab" data-tab="admins" aria-selected="false">Admins</button>
           <button role="tab" data-tab="audit" aria-selected="false">Audit log</button>
         </nav>
@@ -85,6 +87,31 @@
 
         <section class="tabpanel" data-panel="setups" hidden>
           <div class="tbl-wrap"><table class="adm"><thead><tr><th>Machine</th><th>System</th><th>Status</th><th>Started</th><th></th></tr></thead><tbody id="setups"></tbody></table></div>
+        </section>
+
+        <section class="tabpanel" data-panel="ads" hidden>
+          <h3 class="price-h">Ads with free sends</h3>
+          <p class="dim" id="ad-origin"></p>
+          <label class="label" for="ad-code">Ad code from your ad network (HTML, as they give it)</label>
+          <textarea class="field area mono" id="ad-code" rows="8" spellcheck="false"></textarea>
+          <div class="term-form">
+            <label class="label" for="ad-size">Size of the box<select class="field" id="ad-size"></select></label>
+            <label class="check" for="ad-on"><input type="checkbox" id="ad-on"> Show ads with free sends</label>
+          </div>
+          <div class="toolbar"><button class="btn btn-light" type="button" id="ad-save">Save</button><span class="spacer"></span><span id="ad-msg" class="msg" role="status"></span></div>
+          <p class="dim" id="ad-count"></p>
+          <h3 class="price-h">Storage for sends</h3>
+          <p id="space-line"></p>
+        </section>
+
+        <section class="tabpanel" data-panel="accounts" hidden>
+          <p class="dim" id="ac-sum"></p>
+          <h3 class="price-h">Refund requests</h3>
+          <p class="dim">Pay the refund from INNERNET's wallet to the person yourself, then mark it paid here. Marking it paid takes the amount off their balance.</p>
+          <div class="tbl-wrap"><table class="adm"><thead><tr><th>Asked</th><th>Account</th><th>Amount</th><th>Their note</th><th>Balance now</th><th></th></tr></thead><tbody id="rf-rows"></tbody></table></div>
+          <p id="rf-msg" class="msg" role="status"></p>
+          <h3 class="price-h">People and companies</h3>
+          <div class="tbl-wrap"><table class="adm"><thead><tr><th>Name</th><th>Kind</th><th>Balance</th><th>Members</th><th>Since</th><th>Status</th></tr></thead><tbody id="ac-rows"></tbody></table></div>
         </section>
 
         <section class="tabpanel" data-panel="reports" hidden>

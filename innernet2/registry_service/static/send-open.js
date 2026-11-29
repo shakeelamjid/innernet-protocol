@@ -12,7 +12,28 @@
   let strongPin = false;
 
   function say(text, err) { $('msg').textContent = text || ''; $('msg').classList.toggle('error', !!err); }
-  function end(title, text) { $('title').textContent = title; $('lede').textContent = text; ['ask', 'custody', 'side', 'collect'].forEach(function (s) { $(s).hidden = true; }); }
+  function end(title, text) { $('title').textContent = title; $('lede').textContent = text; ['ask', 'custody', 'side', 'collect'].forEach(function (s) { $(s).hidden = true; }); invite(true); }
+  /* After opening, and on every screen that ends here: invite the receiver to send their own, and show the ad box of a free send. */
+  let adShown = false;
+  function invite(ended) {
+    if (ended) {
+      $('inv-h').textContent = 'Send something this private yourself';
+      $('inv-lede').textContent = 'INNERNET Send locks a file or note on your own device before it leaves. We carry it without being able to read it.';
+    }
+    $('invite').hidden = false;
+    fetch(St.BASE + '/send/api/stats').then(function (r) { return r.ok ? r.json() : null; }).then(function (t) {
+      if (t && t.sent >= 100) { $('inv-count').textContent = t.sent.toLocaleString() + ' sealed sends so far.'; $('inv-count').hidden = false; }
+    }).catch(function () {});
+    if (info && info.ad && !adShown) {
+      adShown = true;
+      const f = document.createElement('iframe');
+      f.src = info.ad.src; f.width = info.ad.w; f.height = info.ad.h; f.title = 'Advertisement'; f.loading = 'lazy';
+      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
+      f.setAttribute('referrerpolicy', 'no-referrer');
+      f.style.maxWidth = '100%';
+      $('ad-box').append(f); $('ad-slot').hidden = false;
+    }
+  }
   function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
   function fail(e) { end('Something went wrong', e.message); }
   async function who() { const d = await St.deviceKey(); return { device: d, pub: await C.publicRaw(d) }; }
@@ -50,6 +71,12 @@
     try { pv = await C.openSmall(keys.preview, id, 'preview', info.preview); } catch (e) { /* shown without a name */ }
     $('lede').textContent = 'It was sealed on the sender’s device. It opens here, on yours.';
     $('from').textContent = pv.from ? 'From ' + pv.from : 'Sealed';
+    if (info.sender) {                                  // the account that sent it, as the keeper knows it (shown only when the sender chose to)
+      const sn = info.sender;
+      $('sender').textContent = 'Sent by ' + sn.name + (sn.verified ? ' \u2713' : '') + (sn.company ? ', ' + sn.company : '') +
+        (sn.verified ? '. The company proved ' + sn.name.split('@').pop() + ' is theirs.' : sn.name.charAt(0) === '@' ? '. This username is theirs on INNERNET; the display name is what they chose.' : '.');
+      $('sender').classList.toggle('ok', !!sn.verified); $('sender').hidden = false;
+    }
     if (pv.note) { $('note').textContent = pv.note; $('note').hidden = false; }
     isNote = info.kind === 'note';
     $('title').textContent = info.collect ? 'You are asked to add something, sealed' : isNote ? 'A sealed note for you' : 'A sealed file for you';
@@ -93,6 +120,7 @@
     else if (held) why = 'This is held while the sender keeps checking in. If the sender does not check in by ' + St.when(due) + ', it can be opened here. Keep ' + (joint ? 'the link and your keys' : 'the link and the PIN') + ' safe until then.';
     else if (info.open_after > now && !info.collect) why = 'The sender set this to open after ' + St.when(info.open_after) + ' (in ' + St.left(info.open_after) + '). Keep the link and the PIN until then.';
     else if (info.approvals && info.approvals.have < info.approvals.need) why = 'Waiting for approval: ' + info.approvals.have + ' of ' + info.approvals.need + ' approvers have released it.';
+    if (why && info.open_after > now) invite(true);                  // a long wait: a good moment to show what this is
     const claim = !why && info.claim && !info.claim.approved;
     $('claim').hidden = !claim;
     if (claim) {
@@ -396,6 +424,7 @@
     $('title').textContent = note ? 'Your note is open' : 'Your file is open';
     $('lede').textContent = 'Nothing was unsealed anywhere but here.';
     $('got').hidden = false;
+    invite(false);
     if (r.rel.reply_on) { token = r.rel.token; $('reply').hidden = false; }
     if (info.extras && info.extras.chain) { token = r.rel.token; $('handon').hidden = false; }
     if (info.extras && info.extras.record) $('rec').hidden = false;
