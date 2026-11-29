@@ -105,7 +105,8 @@
     if (o.open_after) out.push('The keeper holds its part until ' + St.when(o.open_after) + '. Before that, link and PIN open nothing.');
     if (o.open_until) out.push('The window closes ' + St.when(o.open_until) + '. Unopened by then, it is destroyed.');
     out.push(o.max_opens === 1 && !o.checkin_days ? 'Destroyed right after that opening, or on ' + St.when(end) + ' if unopened.' : 'Stored until ' + St.when(end) + '. Renew before then, or it is destroyed.');
-    if (o.recipients) out.push(o.recipients + ' people each get their own PIN' + (o.succession ? ', one after the other: if one does not open it in time, it passes to the next.' : '. You see who opened it.'));
+    if (o.recipients === 1 && !o.succession) out.push('Only the person you named gets a PIN to open it. You see when they opened it.');
+    else if (o.recipients) out.push(o.recipients + ' people each get their own PIN' + (o.succession ? ', one after the other: if one does not open it in time, it passes to the next.' : '. You see who opened it.'));
     if (o.approvers) out.push(o.approvers.need + ' of ' + o.approvers.count + ' approvers must release it first. Approving shows them nothing.');
     if (o.pay) out.push(o.pay.mode === 'crowd' ? 'It opens for everyone once ' + o.pay.target + ' USDC has been paid to your address.' : 'Each reader pays ' + o.pay.price + ' USDC to your address' + (o.pay.mode === 'period' ? ' every ' + o.pay.period_days + ' days.' : ' once.'));
     if (o.collect) out.push('Up to ' + o.collect.seats + ' people can add to it and replace what they added' + (o.open_after ? ' until ' + St.when(o.open_after) + '; then it all opens together' : '') + (o.collect.reveal_count ? ' once ' + o.collect.reveal_count + ' have added' : '') + ', for ' + (o.collect.audience === 'all' ? 'everyone with the link.' : 'you only.'));
@@ -1378,8 +1379,16 @@
           $('text').value = h.text || ''; $('text').dispatchEvent(new Event('input'));
         } else if (h.file) pick(h.file);
         $('from').value = h.from || '';
-        const c = content();
-        if (c && c.size && c.size <= lim.max_bytes && $('from').value.trim()) $('wz-free').click();   // free size: seal and send at once
+        const c = content(), o = h.opts;
+        if (o && lim.paid.on) {                                            // chose to make it stronger: set those rules, show the price
+          if (o.receipt) $('o-receipt').checked = true;
+          if (o.who) { document.querySelector('input[name=lock][value=named]').checked = true; $('o-rnames').value = o.who; }
+          if (o.keep30) { const t = document.querySelector('input[name=term][value="30"]'); if (t) t.checked = true; else pickTerm(30); }
+          if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
+          tidy();
+          if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
+          requote();
+        } else if (c && c.size && c.size <= lim.max_bytes && $('from').value.trim()) $('wz-free').click();   // free size: seal and send at once
       }
     }
     const mk = new URLSearchParams(location.search).get('m');
