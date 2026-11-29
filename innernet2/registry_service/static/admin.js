@@ -345,35 +345,53 @@
     if (!$('pt-to').value) $('pt-to').value = sale.fee_to;
   }
   function bps(id) { const v = Number($(id).value); if (!(v >= 0 && v <= 10) || $(id).value === '') throw new Error('The share is a number from 0 to 10.'); return Math.round(v * 100); }
-  async function asOwner() {
-    const W = window.InnernetWallet, acct = await W.connect(saleNow.chain_id);
+  /* The operator's wallet: a phone wallet by QR code, or a wallet in this browser. Nothing is signed here; only the wallet signs. */
+  async function wallet(phone) {
+    const W = window.InnernetWallet, qr = $('pt-qr'), link = $('pt-link');
+    if (!phone) return W.connect(saleNow.chain_id);
+    if (!netCfg) netCfg = await (await fetch(I.BASE + '/v1/config')).json();
+    const net = (netCfg.networks || []).find(function (n) { return n.chain_id === saleNow.chain_id; }) || { chain_id: saleNow.chain_id, caip2: 'eip155:' + saleNow.chain_id };
+    tsay('Preparing a QR code…');
+    try {
+      return await W.connectPhone(I.BASE, netCfg, net, function (uri, svg) {
+        qr.innerHTML = svg; qr.hidden = false; link.href = uri; link.hidden = false;
+        tsay('Scan with your wallet app and approve the connection, then approve the transaction there.');
+      });
+    } finally { qr.hidden = true; link.hidden = true; }
+  }
+  async function asOwner(phone) {
+    const acct = await wallet(phone);
     if (acct.toLowerCase() !== saleNow.owner.toLowerCase()) throw new Error('Connect the owner wallet ' + saleNow.owner + '. This one is ' + acct + '.');
     return acct;
   }
-  $('pt-publish').addEventListener('click', async function () {
+  async function publish(phone) {
     const W = window.InnernetWallet;
     try {
       const share = bps('pt-pct'), to = $('pt-to').value.trim();
       if (!ADDR.test(to)) throw new Error('The fee wallet is an address: 0x and 40 characters.');
-      const acct = await asOwner();
-      tsay('Confirm in your wallet…');
+      const acct = await asOwner(phone);
+      tsay('Approve the transaction in your wallet…');
       await W.waitReceipt(await W.request('eth_sendTransaction', [{ from: acct, to: saleNow.factory, data: '0x' + W.SEL.publish + W.num(share) + W.pad(to) }]));
       tsay('Set: ' + (share / 100) + '% for new sales from now. It shows here and to sellers within a minute.');
     } catch (err) { tsay(W.friendly(err), true); }
-  });
-  $('pd-deploy').addEventListener('click', async function () {
+  }
+  $('pt-publish').addEventListener('click', function () { publish(false); });
+  $('pt-publish-phone').addEventListener('click', function () { publish(true); });
+  async function deploy(phone) {
     const W = window.InnernetWallet;
     try {
       const share = bps('pd-pct'), to = $('pd-to').value.trim();
       if (!ADDR.test(to)) throw new Error('The fee wallet is an address: 0x and 40 characters.');
-      const acct = await W.connect(saleNow.chain_id);
+      const acct = await wallet(phone);
       const art = await (await fetch(I.BASE + '/static/term-factory.json')).json();
-      tsay('Confirm in your wallet…');
+      tsay('Approve the transaction in your wallet…');
       const r = await W.waitReceipt(await W.request('eth_sendTransaction', [{ from: acct, data: art.bytecode + W.pad(to) + W.num(share) }]));
       if (!r || !r.contractAddress) throw new Error('The deployment was not confirmed. Check your wallet and try again.');
       tsay('Sales factory deployed at ' + r.contractAddress + ', owned by ' + acct + '. In Coolify set INNERNET_SALE_FACTORY_' + (saleNow.chain_id === 8453 ? 'BASE' : 'BASE_SEPOLIA') + '=' + r.contractAddress + ' on the registry and redeploy.');
     } catch (err) { tsay(W.friendly(err), true); }
-  });
+  }
+  $('pd-deploy').addEventListener('click', function () { deploy(false); });
+  $('pd-deploy-phone').addEventListener('click', function () { deploy(true); });
 
   function drawPrices(o) {
     sheet = o;

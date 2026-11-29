@@ -105,7 +105,7 @@
                 <label class="label" for="pt-to">Fee wallet<input class="field mono" id="pt-to" spellcheck="false" autocomplete="off"></label>
               </div>
               <p class="dim">In force at once, for sales created from then on. A sale that is already running keeps the share it began with.</p>
-              <div class="toolbar"><button class="btn btn-light" type="button" id="pt-publish">Set with my wallet</button></div>
+              <div class="toolbar"><button class="btn btn-light" type="button" id="pt-publish-phone">Set with my phone wallet (QR)</button><button class="btn" type="button" id="pt-publish">Set with a browser wallet</button></div>
             </div>
             <details class="term-deploy" id="p-deploy" hidden>
               <summary>Set up a sales factory with adjustable terms</summary>
@@ -114,8 +114,10 @@
                 <label class="label" for="pd-pct">INNERNET's first share of each sale, %<input class="field" id="pd-pct" type="number" min="0" max="10" step="0.1" value="5" inputmode="decimal"></label>
                 <label class="label" for="pd-to">Fee wallet (public address)<input class="field mono" id="pd-to" spellcheck="false" autocomplete="off" placeholder="0x…"></label>
               </div>
-              <div class="toolbar"><button class="btn btn-light" type="button" id="pd-deploy">Deploy with my wallet</button></div>
+              <div class="toolbar"><button class="btn btn-light" type="button" id="pd-deploy-phone">Deploy with my phone wallet (QR)</button><button class="btn" type="button" id="pd-deploy">Deploy with a browser wallet</button></div>
             </details>
+            <div class="qr" id="pt-qr" hidden></div>
+            <a id="pt-link" hidden>Open your wallet app</a>
             <p id="pt-msg" class="msg" role="status"></p>
           </div>
           <div id="p-groups"></div>

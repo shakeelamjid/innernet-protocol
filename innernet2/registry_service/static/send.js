@@ -802,7 +802,16 @@
           if (s.paylock.term !== null && s.paylock.term !== undefined) moreText += ' That share is fixed for this sale.';
           tool('Collect sales to your wallet', async function () {
             const sale = lim.paid.sale, W = window.InnernetWallet;
-            const acct = await W.connect(sale.chain_id);
+            let acct;
+            if (window.ethereum) acct = await W.connect(sale.chain_id);
+            else {                                                              // no wallet in this browser: a phone wallet, by QR code
+              const cfg = await (await fetch(St.BASE + '/v1/config')).json(), net = (cfg.networks || []).find(function (n) { return n.chain_id === sale.chain_id; }) || { chain_id: sale.chain_id, caip2: 'eip155:' + sale.chain_id };
+              const qr = el('div', null, 'qr'), open = el('a', 'Open your wallet app');
+              state.textContent = 'Preparing a QR code…';
+              try {
+                acct = await W.connectPhone(St.BASE, cfg, net, function (uri, svg) { qr.innerHTML = svg; open.href = uri; state.after(qr, open); state.textContent = 'Scan with your wallet app and approve the connection, then approve the transaction there.'; });
+              } finally { qr.remove(); open.remove(); }
+            }
             if (s.paylock.term !== null && s.paylock.term !== undefined) {     // this sale's contract belongs to the term it began in
               const n = await W.collectTerms(s.paylock.factory, acct, s.paylock.wallet, [{ to: s.paylock.to, term: s.paylock.term }], sale.usdc, function (t) { state.textContent = t; });
               state.textContent = n ? 'Collected: ' + (100 - s.paylock.fee_bps / 100) + '% of the sales so far went to ' + s.paylock.wallet + ', ' + (s.paylock.fee_bps / 100) + '% to INNERNET.' : 'Nothing is waiting to be collected.';
