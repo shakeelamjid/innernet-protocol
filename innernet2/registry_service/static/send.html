@@ -27,9 +27,10 @@
         <a href="#home" id="nav-home">All uses</a>
       </nav>
       <a class="btn btn-sm acct-btn" href="#account" id="nav-account">Sign in</a>
+      <a class="btn btn-sm btn-light acct-btn" href="#signup" id="nav-signup">Create account</a>
       <span class="spacer"></span>
-      <a class="btn btn-sm" href="/terms/">Terms</a>
-      <a class="btn btn-sm" href="/">About INNERNET</a>
+      <a class="btn btn-sm nav-wide" href="/terms/">Terms</a>
+      <a class="btn btn-sm nav-wide" href="/">About INNERNET</a>
     </div>
   </header>
   <main>
@@ -50,8 +51,21 @@
         <div class="app-start">
           <a class="btn btn-light" href="#new">New send</a>
           <a class="btn" href="#sends">Your sends <span id="sends-n"></span></a>
-          <span class="dim">or start from what you want to do:</span>
         </div>
+        <div class="acct-offer" id="acct-offer">
+          <a class="acct-card" href="#signup">
+            <strong>For you</strong>
+            <span>Pick a username such as @asma. Your sends follow you to every device, you see when they are opened, and you pay from a balance instead of each time.</span>
+            <em class="btn btn-light btn-sm">Create a personal account</em>
+          </a>
+          <a class="acct-card" href="#signup-company">
+            <strong>For your company</strong>
+            <span>Your website is your name, proved with one DNS record. Add your people as name@yourcompany.com, pay for them from one balance, and set limits for each.</span>
+            <em class="btn btn-light btn-sm">Create a company account</em>
+          </a>
+          <p class="dim acct-already">Already have one? <a href="#account">Sign in</a>. Sending stays free without an account.</p>
+        </div>
+        <p class="dim start-from">Or start from what you want to do:</p>
         <div id="recipes"></div>
         <section class="tally" id="tally" hidden aria-label="INNERNET Send so far">
         <div><strong id="t-sent">0</strong><span>sealed and sent</span></div>
@@ -420,6 +434,7 @@
             <li><strong>Keeper part</strong><span>with the keeper, which holds the sealed parts and cannot read them. Released only as your rules allow, then deleted.</span></li>
           </ul>
         </div>
+        <p class="acct-nudge" id="done-acct" hidden>This send lives only in this browser. <a href="#signup">Create a free account</a> to keep it on every device and see when it is opened.</p>
         <div class="actions"><button class="btn" id="again" type="button">Send another</button></div>
         <aside class="ad-slot" id="done-ad" hidden aria-label="Advertisement">
           <span class="ad-label">Ad</span>

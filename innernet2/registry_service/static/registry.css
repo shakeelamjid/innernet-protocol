@@ -665,3 +665,22 @@ details.senderkey.private .actions { margin-top: 10px; display: flex; gap: 8px; 
 .quick textarea.field { min-height: 90px; }
 .q-price { margin: 14px 0 0; color: var(--dim); }
 .q-price strong { color: var(--text); font-weight: 500; }
+#sends-n { margin-left: 5px; }
+.acct-offer { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 22px 0 6px; }
+.acct-card { display: flex; flex-direction: column; gap: 8px; padding: 18px; border: 1px solid var(--border); background: var(--panel, #0b0b0b); color: var(--text); text-decoration: none; }
+.acct-card:hover, .acct-card:focus-visible { border-color: var(--text); }
+.acct-card strong { font-weight: 500; font-size: 1.05rem; }
+.acct-card span { color: var(--dim); font-size: .9rem; line-height: 1.5; flex: 1; }
+.acct-card em { font-style: normal; align-self: flex-start; margin-top: 4px; }
+.acct-already { grid-column: 1 / -1; margin: 2px 0 0; font-size: .85rem; }
+.acct-already a, .acct-nudge a { color: var(--text); }
+.acct-nudge { margin: 14px 0 0; padding: 12px 14px; border: 1px solid var(--border); color: var(--dim); font-size: .9rem; }
+@media (max-width: 700px) {
+  .acct-offer { grid-template-columns: 1fr; }
+  .nav-wide { display: none; }
+  #nav-home { display: none; }
+  .app-nav a { padding-left: 6px; padding-right: 6px; }
+  #nav-account, #nav-signup { padding-left: 9px; padding-right: 9px; }
+}
+@media (max-width: 480px) { #nav-new, #nav-sends { display: none; } .app-nav { gap: 0; } }
+.start-from { margin: 26px 0 0; }

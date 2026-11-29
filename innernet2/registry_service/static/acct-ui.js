@@ -14,6 +14,15 @@
     const me = A.me(), b = $('nav-account');
     b.textContent = me ? (me.kind === 'person' ? '@' + me.name : me.name) : 'Sign in';
     b.classList.toggle('on-acct', !!me);
+    const up = $('nav-signup'); if (up) up.hidden = !!me;
+    const offer = $('acct-offer'); if (offer) offer.hidden = !!me;
+  }
+  function signup(company) {                            // straight to the sign-up form, as a person or a company
+    if (A.me()) return;
+    only('ac-out'); tab('new');
+    const r = document.querySelector('input[name=new-kind][value=' + (company ? 'company' : 'person') + ']');
+    if (r) { r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); }
+    const f = $('new-name'); if (f) setTimeout(function () { f.focus(); }, 50);
   }
   function only(id) {                                   // one panel of the signed-out screens at a time
     ['ac-out', 'ac-code', 'ac-txt', 'ac-first', 'ac-in-view'].forEach(function (x) { $(x).hidden = x !== id; });
@@ -393,6 +402,6 @@
 
   window.InnernetAcctUI = {
     start: function (h) { hooks = Object.assign(hooks, h || {}); bindOut(); bindIn(); setNav(); },
-    render: render, setNav: setNav
+    render: render, setNav: setNav, signup: signup
   };
 })();

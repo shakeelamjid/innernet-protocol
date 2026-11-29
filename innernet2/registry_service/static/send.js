@@ -413,6 +413,7 @@
     if (busy && h !== 'new') return;
     if (h === 'sends') { view('sends'); renderSent(); }
     else if (h === 'account') { view('account'); AUI.render(); }
+    else if (h === 'signup' || h === 'signup-company') { view('account'); Promise.resolve(AUI.render()).then(function () { AUI.signup(h === 'signup-company'); }); }
     else if (h === 'new') { if (!using && !$('done').hidden) { /* the result of the last send stays on screen */ } view('new'); }
     else view('home');
   }
@@ -883,6 +884,7 @@
   }
 
   function showDone(r) {
+    if ($('done-acct')) $('done-acct').hidden = signedIn();
     const adBox = $('done-ad-box'); adBox.textContent = '';
     $('done-ad').hidden = !(r.free && lim.paid && lim.paid.ad);
     if (!$('done-ad').hidden) {                       // a free send: the ad box, a frame from a separate address that cannot see this page
@@ -985,7 +987,7 @@
   async function renderSent() {
     const order = ['held', 'collected', 'sales', 'sends'];
     const list = (await St.sent()).sort(function (a, b) { return order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)) || b.created_at - a.created_at; });
-    $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = list.length ? '(' + list.length + ')' : '';
+    $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = list.length ? '(' + list.length + ')' : ''; $('sends-n').hidden = !list.length;
     $('sent').textContent = '';
     let section = null;
     list.forEach(function (rec) {
