@@ -302,6 +302,32 @@
     });
   }
 
+  // ---- reports about sends ----
+  async function loadReports() {
+    const d = await I.api('/api/admin/reports'), tb = $('reports'); tb.textContent = '';
+    const open = d.reports.filter(function (r) { return !r.done; }).length; $('n-reports').textContent = open ? '(' + open + ')' : '';
+    if (!d.reports.length) { const tr = el('tr'); const c = td(tr, 'No reports.', 'dim'); c.colSpan = 5; tb.append(tr); return; }
+    d.reports.forEach(function (r) {
+      const tr = el('tr'); td(tr, when(r.ts), 'dim');
+      td(tr, short(r.file) + ' · ' + (r.state || 'gone') + (r.size ? ' · ' + Math.ceil(r.size / 1024) + ' KB' : ''), 'mono'); td(tr, r.reason); td(tr, r.contact || '–', 'dim');
+      const c = td(tr, '');
+      if (r.done) c.textContent = r.done === 'takedown' ? 'Taken down' : 'Dismissed';
+      else {
+        const down = el('button', 'btn btn-sm btn-danger', 'Take down'), no = el('button', 'btn btn-sm', 'Dismiss');
+        const go = async function (action) {
+          down.disabled = no.disabled = true;
+          try { await I.api('/api/admin/reports', { id: r.id, action: action, why: r.reason.slice(0, 200) }); await loadReports(); }
+          catch (e) { $('r-msg').textContent = e.message; down.disabled = no.disabled = false; }
+        };
+        let armed = false;
+        down.onclick = function () { if (!armed) { armed = true; down.textContent = 'Click again to end it for good'; return; } go('takedown'); };
+        no.onclick = function () { go('dismiss'); };
+        c.append(down, ' ', no);
+      }
+      tb.append(tr);
+    });
+  }
+
   // ---- INNERNET Send prices ----
   let sheet = null;
   function drawPrices(o) {
@@ -354,7 +380,7 @@
 
   // ---- tabs ----
   let current = 'waiting';
-  const LOAD = { waiting: loadSummary, machines: loadMachines, owners: loadOwners, setups: loadSetups, prices: loadPrices, admins: loadAdmins, audit: loadAudit };
+  const LOAD = { waiting: loadSummary, machines: loadMachines, owners: loadOwners, setups: loadSetups, prices: loadPrices, reports: loadReports, admins: loadAdmins, audit: loadAudit };
   function tab(name) {
     current = name;
     document.querySelectorAll('[role=tab]').forEach(function (t) { t.setAttribute('aria-selected', String(t.getAttribute('data-tab') === name)); });

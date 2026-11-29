@@ -44,6 +44,7 @@
           <button role="tab" data-tab="owners" aria-selected="false">Owners <span id="n-owners"></span></button>
           <button role="tab" data-tab="setups" aria-selected="false">Setups never applied <span id="n-setups"></span></button>
           <button role="tab" data-tab="prices" aria-selected="false">Send prices</button>
+          <button role="tab" data-tab="reports" aria-selected="false">Reports <span id="n-reports"></span></button>
           <button role="tab" data-tab="admins" aria-selected="false">Admins</button>
           <button role="tab" data-tab="audit" aria-selected="false">Audit log</button>
         </nav>
@@ -84,6 +85,12 @@
 
         <section class="tabpanel" data-panel="setups" hidden>
           <div class="tbl-wrap"><table class="adm"><thead><tr><th>Machine</th><th>System</th><th>Status</th><th>Started</th><th></th></tr></thead><tbody id="setups"></tbody></table></div>
+        </section>
+
+        <section class="tabpanel" data-panel="reports" hidden>
+          <p class="dim">Reports people sent about a send. You cannot read a send; you can only end it. Taking one down deletes the keeper's key part and the sealed parts, and cannot be undone.</p>
+          <div class="tbl-wrap"><table class="adm"><thead><tr><th>When</th><th>Send</th><th>What they said</th><th>Contact</th><th></th></tr></thead><tbody id="reports"></tbody></table></div>
+          <p id="r-msg" class="msg" role="status"></p>
         </section>
 
         <section class="tabpanel" data-panel="prices" hidden>

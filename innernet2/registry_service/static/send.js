@@ -156,31 +156,27 @@
     $('o-opens').disabled = $('o-any').checked; $('o-need-box').hidden = $('o-all').checked;
     plan();
   }
-  function row() { const c = content(); return c ? (c.size <= lim.paid.sizes[0] ? 0 : c.size <= lim.paid.sizes[1] ? 1 : 2) : 0; }
-  function cost(r, i) { return Number(lim.paid.plan[r][i]) ? St.usdc(lim.paid.plan[r][i]) : 'Free'; }
-  /* The plan table: sizes down, periods across. The row follows the file; the period is the choice. */
+  function keepCost(days) {                 // what keeping it days costs, at the per-GB monthly rate
+    const L = lim.paid.levels, c = content(), size = c ? c.size : 0;
+    return Math.max(1, Math.ceil(days / 30.5)) * Math.max(Number(L.keep_min_month), Math.ceil(size * Number(L.keep_gb_month) * 1e6 / 1073741824) / 1e6);
+  }
+  /* How long it is kept: seven days is the free period, 30 days comes with a paid level, longer adds the keeping rate. */
   function plan() {
-    const mine = row(), chosen = term(), t = $('plan');
+    const chosen = term(), t = $('plan'), c = content(), small = !c || c.size <= lim.max_bytes;
     t.textContent = '';
-    t.append(el('span', '', 'ph'));
-    lim.paid.terms.forEach(function (d) { t.append(el('span', d === 365 ? '1 year' : d + ' days', 'ph')); });
-    lim.paid.sizes.forEach(function (bytes, r) {
-      t.append(el('span', 'Up to ' + round(bytes), 'pr' + (r === mine ? ' mine' : '')));
-      lim.paid.terms.forEach(function (d, i) {
-        if (r !== mine) return t.append(el('span', cost(r, i), 'pc off'));
-        const cell = el('label', null, 'pc pick' + (d === chosen ? ' on' : '')), radio = el('input');
-        radio.type = 'radio'; radio.name = 'term'; radio.value = d; radio.checked = d === chosen; radio.disabled = !lim.paid.on && cost(r, i) !== 'Free';
-        cell.append(radio, el('strong', cost(r, i))); t.append(cell);
-      });
+    lim.paid.terms.forEach(function (d) {
+      const text = d === 7 ? (small ? 'free period' : 'in Standard') : d <= lim.paid.included_days ? 'in Standard and Advanced' : '+' + keepCost(d - lim.paid.included_days).toFixed(2) + ' USDC';
+      const cell = el('label', null, 'pc pick' + (d === chosen ? ' on' : '')), radio = el('input');
+      radio.type = 'radio'; radio.name = 'term'; radio.value = d; radio.checked = d === chosen; radio.disabled = !lim.paid.on && d !== 7;
+      cell.append(radio, el('span', d === 365 ? '1 year' : d + ' days', 'ph'), el('strong', text)); if (radio.disabled) cell.classList.add('off'); t.append(cell);
     });
-    const i30 = lim.paid.terms.indexOf(30);
-    $('meter-renew').textContent = lim.paid.on ? 'To keep it after ' + St.when(Math.floor(Date.now() / 1000) + chosen * 86400).replace(/,.*$/, '') + ': renew from ' +
-      St.usdc(lim.paid.plan[mine][i30 < 0 ? 0 : i30]) + ' USDC per 30 days. Unrenewed, a paid send is locked for 3 days, then destroyed.' : '';
+    $('meter-renew').textContent = lim.paid.on && chosen > 7 ? 'To keep it after ' + St.when(Math.floor(Date.now() / 1000) + chosen * 86400).replace(/,.*$/, '') +
+      ': renew for ' + keepCost(30).toFixed(2) + ' USDC a month, at the price on the day you renew. Unrenewed, a paid send is locked for 3 days, then ended.' : '';
   }
   function local(ts) { const d = new Date(ts * 1000 - new Date().getTimezoneOffset() * 60000); return d.toISOString().slice(0, 16); }
   const USES = [
     ['burn', 'Burn after reading', 'One person, one opening, then gone. Free.'],
-    ['until', 'Sealed until a date', 'Nobody can open it before the time you set.'],
+    ['until', 'Sealed until a date', 'The keeper holds its key part until the time you set.'],
     ['tender', 'Tender or quotation opening', 'Bidders add sealed offers and may change them. All open together at your deadline.'],
     ['inbox', 'Document inbox', 'Clients send you documents sealed. Only you read them.'],
     ['joint', 'Joint custody', 'A key for each person. It opens only when they add their keys together.'],
@@ -201,7 +197,7 @@
   /* How each use presents itself: its group on the home screen, and the words of its setup screen. */
   const GROUPS = [['send', 'Send something'], ['hold', 'Hold it until the right moment'], ['collect', 'Collect from others'], ['sell', 'Sell']];
   const INFO = {
-    burn: ['send'], until: ['send', 'Seal it until a date', 'Nobody, you included, can open it through this link before the time you set.'],
+    burn: ['send'], until: ['send', 'Seal it until a date', 'The keeper will not release its key part before the time you set, to anyone.'],
     first: ['send', 'First to open wins', 'Send the same link to many people. It opens for the first one and for nobody after.'],
     year: ['send', 'Keep it for a year', 'Long storage, with a read receipt. Renew it each year to keep it.'],
     glass: ['send', 'Break-glass credentials', 'A secret for emergencies: it opens once, stays on screen five minutes, and you are told the moment it is used.'],
@@ -354,6 +350,59 @@
     });
   }
 
+  /* Paid sends that are not fully stored yet, kept in this browser: the content, its key and the upload token. */
+  const pend = (function () {
+    function db() {
+      return new Promise(function (ok, bad) {
+        const r = indexedDB.open('innernet-pending', 1);
+        r.onupgradeneeded = function () { r.result.createObjectStore('p', { keyPath: 'id' }); };
+        r.onsuccess = function () { ok(r.result); }; r.onerror = function () { bad(r.error); };
+      });
+    }
+    function run(mode, fn) {
+      return db().then(function (d) { return new Promise(function (ok, bad) { const tx = d.transaction('p', mode), q = fn(tx.objectStore('p')); tx.oncomplete = function () { ok(q && q.result); }; tx.onerror = function () { bad(tx.error); }; }); });
+    }
+    return { put: function (v) { return run('readwrite', function (s) { return s.put(v); }); }, del: function (id) { return run('readwrite', function (s) { return s.delete(id); }); },
+      all: function () { return run('readonly', function (s) { return s.getAll(); }); } };
+  })();
+
+  /* Finish a paid send whose page was closed: pay if it is still unpaid, then seal and store its parts. */
+  async function resume(p, info) {
+    const say2 = function (t, bad) { say('resume-msg', t, bad); };
+    $('resume-go').disabled = true;
+    try {
+      if (info.state === 'unpaid') { $('resume').hidden = true; view('new'); $('form').hidden = true; await payment(p.id, info.pay); $('resume').hidden = false; }
+      if (p.decoy) await St.put('/files/' + p.id + '/decoy', p.decoy, { 'X-Send-Upload': p.upload, 'Content-Type': 'application/octet-stream' });
+      for (let n = 0; n < p.parts; n++) {
+        say2('Sealing and storing part ' + (n + 1) + ' of ' + p.parts + '…');
+        const plain = new Uint8Array(await p.blob.slice(n * C.PART, (n + 1) * C.PART).arrayBuffer());
+        await store(p.id, n, await C.sealPart(p.key, p.id, n, p.parts, plain), p.upload, function () {});
+      }
+      await pend.del(p.id);
+      $('resume-go').hidden = true; $('form').hidden = false;
+      say2('Sent. Its link, PIN and controls are below, under "Your sends".'); await renderSent(); view('sends');
+    } catch (e) { $('form').hidden = false; $('resume').hidden = false; $('resume-go').disabled = false; say2('Not finished yet: ' + e.message + ' You can try again; nothing is lost.', true); }
+  }
+  async function checkPending() {
+    const list = await pend.all().catch(function () { return []; });
+    for (const p of list || []) {
+      let info = null;
+      try { info = await act(p.id, 'status'); } catch (e) { if (e.status === 404 || e.status === 410) await pend.del(p.id); continue; }
+      if (info.state === 'live' || info.state === 'spent') { await pend.del(p.id); continue; }
+      if (info.state === 'dead') {
+        $('resume').hidden = false; $('resume-go').hidden = true;
+        say('resume-msg', '"' + p.name + '" ended before it was paid and stored (' + (info.reason || 'not paid') + '). If you did pay for it, keep the transaction hash from your wallet and report it on the report page.', true);
+        await pend.del(p.id); continue;
+      }
+      $('resume').hidden = false; $('resume-go').hidden = false;
+      $('resume-text').textContent = info.state === 'unpaid' ? '"' + p.name + '" is waiting for its payment of ' + St.usdc(info.pay.amount) + ' USDC. If you already paid, continue: the payment is found on the chain.'
+        : '"' + p.name + '" is paid but not stored yet.';
+      $('resume-go').textContent = info.state === 'unpaid' ? 'Continue' : 'Finish sending';
+      $('resume-go').onclick = function () { resume(p, info); };
+      break;
+    }
+  }
+
   function shortCode() {                     // 8 letters and digits for the short link (it names the send, not its key)
     const A = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; let out = '';
     C.random(8).forEach(function (b) { out += A[b % A.length]; });
@@ -377,9 +426,11 @@
     $('pay-wallet').hidden = !window.ethereum; $('pay-wallet').disabled = false; $('pay-tx').value = '';
     St.payWays($('pay-qr'), $('pay-open'), pay);
     say('pay-msg', 'Waiting for the payment…');
+    const warn = function (e) { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
     return new Promise(function (ok, bad) {
       let tx = null, stopped = false, t = null;
-      function finish(fn, v) { stopped = true; clearTimeout(t); $('pay').hidden = true; stopPay = null; fn(v); }
+      function finish(fn, v) { stopped = true; clearTimeout(t); window.removeEventListener('beforeunload', warn); $('pay').hidden = true; stopPay = null; fn(v); }
       async function look() {
         if (stopped) return;
         try {
@@ -561,6 +612,8 @@
     film.beat('rules', filmRules.length === 1 ? 'Your rule' : 'Your ' + filmRules.length + ' rules');
     film.beat('deposit', 'The keeper gets one key piece and these rules');
     if (made.pay) {
+      // Kept in this browser until every part is stored, so a closed page or a lost connection never loses a paid send.
+      await pend.put({ id: id, name: c.name, blob: c.blob, size: c.size, parts: parts, key: contentKey, decoy: decoy, upload: made.upload, at: Date.now() }).catch(function () {});
       steps.set(2, 'run', 'Deposited. Waiting for your payment of ' + St.usdc(made.pay.amount) + ' USDC before anything is uploaded…', 0.6);
       await payment(id, made.pay);
     }
@@ -587,6 +640,7 @@
       if (parts > 1) film.beat('progress', null, { text: (n + 1) + ' of ' + parts + ' parts stored' });
     }
     steps.set(5, 'done', 'Stored. The keeper holds sealed bytes and cannot read them.');
+    pend.del(id).catch(function () {});
     if (fx.spread) film.beat('progress', null, { text: 'holds ' + fx.spread + ' shards' });
     film.beat('store', fx.spread ? 'Held by the keeper; shards move to machines as they join' : keyPeople.length ? 'Stored sealed. A key to each of ' + keyPeople.length + ' people; the file key is kept nowhere'
       : pinPeople.length ? 'Stored sealed. A PIN to each person; the content key is kept nowhere'
@@ -612,6 +666,7 @@
       : 'Send the link any way you like. Tell the PIN by phone or in person, not in the same message as the link.';
     const A = r.rec.art || {}, box = $('artifacts'); box.textContent = '';
     $('manage').textContent = r.rec.manage || '';
+    $('key-parts-h').textContent = r.rec.open_link ? 'The key is in two parts: the link, with its PIN inside, and the keeper part.' : r.rec.links ? 'The key is split among the people you named, plus the keeper part.' : 'The key is in three parts. All three are needed.';
     $('manage-save').onclick = function () {
       St.download(new Blob(['INNERNET Send: your private sender key. Do not send it to anyone.\nIt pauses, changes, renews or deletes one send. It cannot open the file.\n\n' + (r.rec.manage || '') + '\n'], { type: 'text/plain' }), 'innernet-sender-key-' + r.rec.id.slice(0, 8) + '.txt');
     };
@@ -772,6 +827,14 @@
         if ((s.claims || []).some(function (c) { return c.approved === 0; }) && live) { chip.textContent = 'Asked'; setTimeout(refresh, 8000); }
         if (s.collect && s.collect.count && s.collect.revealed) tool('Read what was added', function () { return readAdds(rec, s, extra); });
         if (s.extras.record || s.state === 'dead' || s.state === 'spent') tool('Signed record', async function () { St.download('innernet-record-' + rec.id.slice(0, 8) + '.json', new Blob([JSON.stringify(await act(rec.id, 'record'), null, 2)], { type: 'application/json' })); });
+        if (rec.manage && s.state !== 'dead') tool('Replace sender key', async function () {
+          const fresh = C.random(32);
+          await act(rec.id, 'rekey', { recover_hash: await C.sha256hex(fresh) });
+          rec.code = C.b64u(fresh); rec.manage = location.origin + St.BASE + '/send?m=' + rec.id + '#' + rec.code; codes[rec.id] = rec.code;
+          await St.remember(rec); await savePack(rec);
+          keyb.textContent = 'Copy sender key';
+          state.textContent = 'New sender key made. The old one no longer works anywhere. Use "Copy sender key" to keep the new one.';
+        });
         if (s.origin_pending && live) tool('Check origin', async function () { await act(rec.id, 'origin'); return refresh(); });
         if (s.versions_left > 0 && live) tool('Post a new version (' + s.versions_left + ' left)', function () { return newVersion(rec, refresh); });
         if (s.reply) readReply(rec, s.reply).then(function (t) { reply.textContent = 'Reply: ' + t; reply.hidden = false; }).catch(function () {});
@@ -904,7 +967,16 @@
     lim = await (await St.api('GET', '/limits')).json();
     if (!lim.on) { $('off').textContent = 'Sending is switched off on this registry for now.'; $('off').hidden = false; $('form').hidden = true; }
     termDays = lim.free_keep / 86400;
-    document.querySelectorAll('.price[data-p]').forEach(function (b) { b.textContent = '+' + St.usdc(lim.paid.prices[b.dataset.p]) + (b.dataset.s || ''); });
+    if (lim.paid.on) {
+      const L = lim.paid.levels;
+      const lv = $('levels'); lv.textContent = '';
+      [['Free', 'Up to ' + round(lim.max_bytes) + ', one opening, kept 7 days.'],
+       ['Standard, ' + St.usdc(L.standard) + ' USDC', 'Up to ' + round(lim.paid.max_bytes) + ', kept 30 days, your rules for who and when.'],
+       ['Advanced, ' + St.usdc(L.advanced) + ' USDC', 'Several people, approvals, collecting or proof.']].forEach(function (x) { const d = el('div'); d.append(el('b', x[0]), el('span', x[1])); lv.append(d); });
+      lv.append(el('p', 'Keeping longer than 30 days: ' + St.usdc(L.keep_gb_month) + ' USDC per GB per month, at least ' + St.usdc(L.keep_min_month) + '. You see the exact price before you pay.'));
+      $('levels').hidden = false;
+    }
+    document.querySelectorAll('.price[data-p]').forEach(function (b) { const t = lim.paid.tier[b.dataset.p]; b.textContent = t === 2 ? 'Advanced' : t === 1 ? 'Standard' : 'included'; b.classList.toggle('adv', t === 2); });
     $('plan').addEventListener('change', requote);
     if (!lim.paid.on) {
       $('paid-off').hidden = false;
@@ -1029,6 +1101,7 @@
     route();
     renderSent();
     tally();
+    checkPending();
   }
   start().catch(function (e) { $('off').textContent = 'This page could not start: ' + e.message; $('off').hidden = false; });
 })();

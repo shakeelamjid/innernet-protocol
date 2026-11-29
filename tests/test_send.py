@@ -308,11 +308,13 @@ def test_everything_added_is_paid_upfront_and_a_send_is_extended_or_destroyed(tm
     owner, rx = Device(), Device()
     opts = {"keep": 30 * 86400, "max_opens": 3, "receipt": True, "reply": True, "control": True, "forward": True}
     q = client.post(API + "/quote", json={"plain": 20 << 20, **opts}, headers=H).json()
-    # plan (up to 100 MB, 30 days) 1.50 + 2 more openings 0.10 + devices 0.10 + receipt 0.05 + reply 0.10; taking it back is free
-    assert q["micro"] == 1_850_000 and q["total"] == "1.850000" and len(q["lines"]) == 5
+    # 20 MB with your own rules for 30 days is one Standard send: 1 USDC, whatever the rules are; taking it back is free
+    assert q["micro"] == 1_000_000 and q["total"] == "1.000000" and len(q["lines"]) == 1 and len(q["uses"]) == 5
     wide = client.post(API + "/quote", json={"plain": 100, "keep": 100 * 86400, "holders": 3, "need": 2, "checkin_days": 30,
                                              "open_until": int(time.time()) + 50 * 86400}, headers=H).json()
-    assert wide["micro"] == 4_000_000 + 750_000 + 1_000_000 + 100_000              # 1-year plan (covers 100 days), 3 keys, check-in, closing date
+    assert wide["micro"] == 5_000_000 + 11 * 100_000        # several people: Advanced; kept a year (the period that covers 100 days): 11 more months at the least rate
+    big = client.post(API + "/quote", json={"plain": 1 << 30, "keep": 90 * 86400}, headers=H).json()
+    assert big["micro"] == 1_000_000 + 2 * 100_000         # 1 GB for 90 days: Standard, plus 2 more months (0.02 per GB is under the 0.10 least)
     for bad in ({"holders": 1, "need": 1}, {"holders": 3, "need": 4}, {"checkin_days": 30}, {"open_until": int(time.time()) + 60},
                 {"checkin_days": 5, "keep": 30 * 86400, "open_after": int(time.time()) + 86400}):
         assert client.post(API + "/quote", json={"plain": 100, **bad}, headers=H).status_code == 422, bad
@@ -323,7 +325,7 @@ def test_everything_added_is_paid_upfront_and_a_send_is_extended_or_destroyed(tm
             "preview": send.b64u(b"p"), "meta": send.b64u(b"m"), **opts}
     r = client.post(API + "/files", json=body, headers=H).json()
     fid, pay = r["id"], r["pay"]
-    assert 850_000 < pay["micro"] < 851_000 and [x["usdc"] for x in r["renew"]] == ["0.500000", "1.250000", "4.000000"] and pay["to"] == FEE_WALLET and pay["chain_id"] == 84532      # price + identifying digits
+    assert 1_000_000 <= pay["micro"] < 1_001_000 and [x["usdc"] for x in r["renew"]] == ["0.100000", "0.300000", "1.200000"] and pay["to"] == FEE_WALLET and pay["chain_id"] == 84532      # price + identifying digits
     up = {**H, "X-Send-Upload": r["upload"]}
     assert client.put(API + f"/files/{fid}/parts/0", content=b"x" * 100, headers=up).status_code == 402    # paid before upload
     check = lambda **kw: client.post(API + f"/files/{fid}/pay", json={**owner.sign("pay", fid), **kw}, headers=H)   # noqa: E731
@@ -346,7 +348,7 @@ def test_everything_added_is_paid_upfront_and_a_send_is_extended_or_destroyed(tm
     assert st["reply"] == send.b64u(b"thanks") and st["paid"] == pay["amount"] and all(e["ts"] for e in st["events"])
     # Extending: priced, paid the same way (here named by its transaction), then the end moves.
     ext = client.post(API + f"/files/{fid}/extend", json={**owner.sign("extend", fid), "days": 30}, headers=H).json()
-    assert 500_000 < ext["pay"]["micro"] < 501_000 and check().json()["paid"] is False
+    assert 100_000 <= ext["pay"]["micro"] < 101_000 and check().json()["paid"] is False
     chain.pay(FEE_WALLET, ext["pay"]["micro"], 998)
     done = check(tx=chain.logs[-1]["transactionHash"]).json()
     assert done["paid"] is True and done["expires_at"] == st["expires_at"] + 30 * 86400
@@ -366,7 +368,7 @@ def test_everything_added_is_paid_upfront_and_a_send_is_extended_or_destroyed(tm
     later = int(time.time()) + 3 * 86400
     r2 = client.post(API + "/files", json={**body, "id": os.urandom(16).hex(), "open_after": later, "keep": 7 * 86400, "max_opens": 1,
                                            "receipt": False, "reply": False, "control": False, "forward": False}, headers=H).json()
-    assert 100_000 < r2["pay"]["micro"] < 101_000
+    assert 1_000_000 < r2["pay"]["micro"] < 1_001_000          # a date of your own is a Standard send
     a.state.send_sweep(int(time.time()) + send.PAY_WINDOW + send.PAY_GRACE + 5)
     gone = client.post(API + f"/files/{r2['id']}/status", json=owner.sign("status", r2["id"]), headers=H).json()
     assert gone["state"] == "dead" and gone["reason"] == "not paid"

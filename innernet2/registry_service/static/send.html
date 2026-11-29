@@ -25,12 +25,19 @@
         <a href="#home" id="nav-home">All uses</a>
       </nav>
       <span class="spacer"></span>
+      <a class="btn btn-sm" href="/terms/">Terms</a>
       <a class="btn btn-sm" href="/">About INNERNET</a>
     </div>
   </header>
   <main>
     <div class="wrap narrow">
       <p class="notice" id="off" hidden></p>
+      <div class="resume" id="resume" hidden role="status">
+        <h3>A send of yours is not finished</h3>
+        <p id="resume-text"></p>
+        <div class="actions"><button class="btn btn-light" type="button" id="resume-go">Continue</button></div>
+        <p class="msg" id="resume-msg"></p>
+      </div>
       <div data-view="home">
         <div class="head"><div>
           <h1>INNERNET Send</h1>
@@ -57,6 +64,7 @@
           <h1 id="new-title">New send</h1>
           <p id="new-lede">A file or a note, sealed on this device before it leaves. As it is, it opens once for the person with your link and your PIN, and is then destroyed.</p>
         </div></div>
+      <div class="levels" id="levels" hidden></div>
       <form id="form" novalidate>
         <nav class="wz-nav" id="wz-nav" aria-label="Steps"></nav>
 
@@ -214,9 +222,9 @@
         </section>
         <section class="card frame step wz" data-title="Life">
           <h2>How long is it kept, and how often can it be opened?</h2>
-          <p>One price covers the size and the time. To keep it longer later, you renew at the same plan price.</p>
-          <div class="plan paid" id="plan" role="radiogroup" aria-label="Storage plan"></div>
-          <p class="note">The row is set by the size of what you send. Seven days up to 10 MB is free. A paid send that is not renewed is locked for 3 days, then destroyed.</p>
+          <p>Seven days is the free period. A paid level includes 30 days; longer is charged per GB per month.</p>
+          <div class="plan periods" id="plan" role="radiogroup" aria-label="How long it is kept"></div>
+          <p class="note">Renewing costs the keeping rate on the day you renew. A paid send that is not renewed is locked for 3 days, then ended.</p>
           <div class="addons one paid">
               <div class="addon">
                 <label class="check"><input id="o-many" type="checkbox"><span><strong>More than one opening</strong><b class="price" data-p="opening" data-s=" each extra"></b></span></label>
@@ -390,11 +398,11 @@
         <div class="stored" id="stored">
           <h3>What you set</h3>
           <ul class="plain" id="set-lines"></ul>
-          <h3>The key is in three parts. All three are needed.</h3>
+          <h3 id="key-parts-h">The key is in three parts. All three are needed.</h3>
           <ul class="keys">
             <li><strong>Link secret</strong><span>inside your link, after the # sign. It never reached our server.</span></li>
             <li><strong>PIN</strong><span>only you know it, until you tell the receiver.</span></li>
-            <li><strong>Keeper part</strong><span>with the keeper, which holds the sealed parts and cannot read them. Released only as your rules allow, then destroyed.</span></li>
+            <li><strong>Keeper part</strong><span>with the keeper, which holds the sealed parts and cannot read them. Released only as your rules allow, then deleted.</span></li>
           </ul>
         </div>
         <div class="actions"><button class="btn" id="again" type="button">Send another</button></div>

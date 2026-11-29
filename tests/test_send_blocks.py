@@ -238,8 +238,13 @@ def test_every_block_has_a_price(tmp_path, monkeypatch):
         "extras": {"view_only": 1, "view_secs": 60, "presence": 1, "card": "gift", "alarm_url": "https://x.example/h", "record": 1, "witness": 1,
                    "origin": "example.com", "name": "my-name", "chain": 1, "qr": 1, "recovery": 1, "versions": 2, "spread": 8}}).json()
     got = {l["label"]: l["usdc"] for l in q["lines"]}
-    assert got["Spread on 8 machines (any 4 rebuild it)"] == "0.400000" and len(got) == 20 and not any("listing" in k for k in got) and got["4 people can add to it"] == "2.000000"
-    assert q["micro"] == sum(round(float(v) * 1e6) for v in got.values())
+    assert got == {"Advanced send: several people, approvals, collecting or proof": "5.000000"} and q["micro"] == 5_000_000   # everything at once is still one price
+    assert len(q["uses"]) == 21 and "Spread on 8 machines (any 4 rebuild it)" in q["uses"] and "Payment before opening" in q["uses"]
+    one = lambda **kw: client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, **kw}).json()["micro"]   # noqa: E731
+    assert one() == 1_000_000 and one(recipients=3) == 1_000_000 and one(extras={"qr": 1, "view_only": 1}) == 1_000_000      # Standard
+    assert one(pay={"mode": "each", "price": "10", "to": "0x" + "5e" * 20, "buyers": 2}) == 1_000_000                         # selling: Standard
+    assert one(holders=3, need=2) == 5_000_000 and one(collect={"seats": 2}) == 5_000_000 and one(extras={"record": 1}) == 5_000_000   # Advanced
+    assert client.post(API + "/quote", headers=H, json={"plain": 100}).json()["micro"] == 0                                   # Free
 
 
 def test_the_sender_key_controls_a_send_from_any_device(app):
@@ -368,28 +373,28 @@ def test_the_admin_sets_one_price_list_for_everyone(tmp_path, monkeypatch):
     monkeypatch.setenv("INNERNET_ADMIN_USER", "shakeel")
     monkeypatch.setenv("INNERNET_ADMIN_PASSWORD", "a-long-admin-password-123")
     client = TestClient(create_app(settings(tmp_path, split_factory={SEPOLIA: FACTORY}), rpc=FakeChain(), connect=lambda h, p, t: 3.0), base_url=ORIGIN)
-    ask = {"plain": 100, "keep": 30 * 86400, "approvers": {"count": 2, "need": 1}}
-    lines = lambda: {l["label"]: l["usdc"] for l in client.post(API + "/quote", headers=H, json=ask).json()["lines"]}   # noqa: E731
-    before = lines()
+    ask = {"plain": 100, "keep": 90 * 86400, "approvers": {"count": 2, "need": 1}}
+    total = lambda: client.post(API + "/quote", headers=H, json=ask).json()["micro"]   # noqa: E731
+    before = total()
+    assert before == 5_000_000 + 2 * 100_000
     # Nobody but the admin can read or change prices.
     assert client.get("/registry/api/admin/prices").status_code == 401
-    assert client.post("/registry/api/admin/prices", json={"prices": {"approver": "9"}}, headers=H).status_code == 401
+    assert client.post("/registry/api/admin/prices", json={"prices": {"advanced": "9"}}, headers=H).status_code == 401
     assert client.post("/registry/api/admin/login/password", json={"user": "shakeel", "password": "a-long-admin-password-123"},
                        headers=H).status_code == 200
     sheet = client.get("/registry/api/admin/prices").json()
     keys = [i["key"] for g in sheet["groups"] for i in g["items"]]
-    assert sorted(keys) == sorted(send.PRICES)
+    assert keys == ["standard", "advanced", "keep_gb_month", "keep_min_month"]           # the whole price list is four numbers
     assert sheet["sale"]["fee_bps"] == 250 and sheet["sale"]["fee_to"] == FEE_WALLET and sheet["sale"]["factory"] == FACTORY
-    for bad in ({"prices": {"approver": "-1"}}, {"prices": {"approver": "20000"}}, {"prices": {"nope": "1"}}, {"prices": {"approver": "x"}}):
+    for bad in ({"prices": {"advanced": "-1"}}, {"prices": {"advanced": "20000"}}, {"prices": {"approver": "1"}}, {"prices": {"advanced": "x"}}):
         assert client.post("/registry/api/admin/prices", json=bad, headers=H).status_code == 422
-    r = client.post("/registry/api/admin/prices", json={"prices": {"approver": "1.5", "plan_0_30": "0.75"}}, headers=H).json()
-    assert r["changed"] == ["approver=1.500000", "plan_0_30=0.750000"]
-    after = lines()
-    assert [v for k, v in after.items() if "approver" in k] == ["3.000000"]
-    assert client.get(API + "/limits").json()["paid"]["plan"][0][1] == "0.750000"
+    r = client.post("/registry/api/admin/prices", json={"prices": {"advanced": "4", "keep_min_month": "0.25"}}, headers=H).json()
+    assert r["changed"] == ["advanced=4.000000", "keep_min_month=0.250000"]
+    assert total() == 4_000_000 + 2 * 250_000
+    assert client.get(API + "/limits").json()["paid"]["levels"]["advanced"] == "4.000000"
     assert "admin-prices" in [a["event"] for a in client.get("/registry/api/admin/overview").json()["audit"]]
-    client.post("/registry/api/admin/prices", json={"reset": ["approver", "plan_0_30"]}, headers=H)
-    assert lines() == before
+    client.post("/registry/api/admin/prices", json={"reset": ["advanced", "keep_min_month"]}, headers=H)
+    assert total() == before
 
 
 def test_a_seller_is_paid_through_their_split_and_nothing_is_charged_upfront(tmp_path, monkeypatch):
@@ -403,7 +408,7 @@ def test_a_seller_is_paid_through_their_split_and_nothing_is_charged_upfront(tmp
     lim = client.get(API + "/limits").json()["paid"]
     assert lim["sale"]["fee_bps"] == 250 and lim["sale"]["factory"] == FACTORY
     q = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, "pay": pay}).json()
-    assert q["micro"] == 500_000 and len(q["lines"]) == 1                 # only the storage plan: no listing fee
+    assert q["micro"] == 1_000_000 and len(q["lines"]) == 1               # selling is a Standard send: nothing else upfront
     for ours in (lim["to"], FEE_WALLET):                                   # INNERNET's addresses cannot be a seller's wallet
         r = client.post(API + "/quote", headers=H, json={"plain": 100, "keep": 30 * 86400, "pay": {**pay, "to": ours}})
         assert r.status_code == 422 and ("INNERNET" in r.text), r.text
@@ -437,3 +442,53 @@ def test_a_short_link_names_the_send_and_nothing_else(app):
     assert client.post(API + "/files", json=again, headers=H).status_code == 409             # taken
     for bad in ("short", "has space", "toolongcode1", "ab-cd-ef"):
         assert client.post(API + "/files", json={**body, "id": os.urandom(16).hex(), "short": bad}, headers=H).status_code == 422
+
+
+def test_fair_use_a_report_a_takedown_a_new_sender_key_and_a_late_payment(tmp_path, monkeypatch):
+    monkeypatch.delenv("INNERNET_SEND_ALL_RULES", raising=False)
+    monkeypatch.setenv("INNERNET_SEND_NETWORK", SEPOLIA)
+    monkeypatch.setenv("INNERNET_SEND_FREE_PER_DAY", "2")
+    monkeypatch.setenv("INNERNET_ADMIN_USER", "shakeel")
+    monkeypatch.setenv("INNERNET_ADMIN_PASSWORD", "a-long-admin-password-123")
+    from tests.test_send import PayChain
+    chain = PayChain()
+    a = create_app(settings(tmp_path), rpc=chain, connect=lambda h, p, t: 3.0)
+    client = TestClient(a, base_url=ORIGIN)
+    owner, rx = Device(), Device()
+    new = lambda **kw: {"id": os.urandom(16).hex(), "size": 10 + send.TAG, "parts": 1, "auth_hash": "ab" * 32, "pin_tag": "aa" * 32,   # noqa: E731
+                        "owner_pub": owner.pub, "keeper_share": send.b64u(b"S" * 32), "preview": send.b64u(b"p"), "meta": send.b64u(b"m"), **kw}
+    # Fair use: two free sends a day from one address here; a paid send still works.
+    first = new(short="Rep0rt01", recover_hash=hashlib.sha256(b"k" * 32).hexdigest())
+    made = client.post(API + "/files", json=first, headers=H).json()
+    assert client.put(API + f"/files/{first['id']}/parts/0", content=b"x" * (10 + send.TAG), headers={**H, "X-Send-Upload": made["upload"]}).json()["live"] is True
+    assert client.post(API + "/files", json=new(), headers=H).status_code == 200
+    third = client.post(API + "/files", json=new(), headers=H)
+    assert third.status_code == 429 and "paid send works" in third.text
+    paid = new(keep=30 * 86400)
+    r = client.post(API + "/files", json=paid, headers=H).json()
+    assert r["pay"]["micro"] >= 1_000_000
+    # A late payment: the sender paid and closed the page. The sweep finds it instead of destroying the send.
+    chain.pay(FEE_WALLET, r["pay"]["micro"], 995)
+    a.state.send_sweep(int(time.time()) + send.PAY_WINDOW + send.PAY_GRACE + 60)
+    st = client.post(API + f"/files/{paid['id']}/status", json=owner.sign("status", paid["id"]), headers=H).json()
+    assert st["state"] == "uploading"
+    up = {**H, "X-Send-Upload": r["upload"]}
+    assert client.put(API + f"/files/{paid['id']}/parts/0", content=b"x" * (10 + send.TAG), headers=up).json()["live"] is True
+    # A leaked sender key is replaced: the old one stops working, the new one works.
+    fid, old, fresh = first["id"], send.b64u(b"k" * 32), send.b64u(b"n" * 32)
+    assert client.post(API + f"/files/{fid}/pause", json={"code": old, "on": True}, headers=H).status_code == 200
+    assert client.post(API + f"/files/{fid}/rekey", json={"code": old, "recover_hash": hashlib.sha256(b"n" * 32).hexdigest()}, headers=H).status_code == 200
+    assert client.post(API + f"/files/{fid}/pause", json={"code": old, "on": False}, headers=H).status_code == 403
+    assert client.post(API + f"/files/{fid}/pause", json={"code": fresh, "on": False}, headers=H).status_code == 200
+    assert client.post(API + f"/files/{fid}/rekey", json={**rx.sign("rekey", fid), "recover_hash": "cd" * 32}, headers=H).status_code == 403
+    # Anyone can report a send by its link; the admin takes it down and it can never open again.
+    assert client.post(API + "/report", json={"link": "https://innernetcorp.com/s/Nope0000#x", "reason": "a long enough reason"}, headers=H).status_code == 404
+    assert client.post(API + "/report", json={"link": "https://innernetcorp.com/s/Rep0rt01#secret", "reason": "short"}, headers=H).status_code == 422
+    assert client.post(API + "/report", json={"link": "https://innernetcorp.com/s/Rep0rt01#secret", "reason": "this is someone else's stolen document", "contact": "a@b.example"}, headers=H).status_code == 200
+    assert client.get("/registry/api/admin/reports").status_code == 401
+    client.post("/registry/api/admin/login/password", json={"user": "shakeel", "password": "a-long-admin-password-123"}, headers=H)
+    reps = client.get("/registry/api/admin/reports").json()["reports"]
+    assert len(reps) == 1 and reps[0]["file"] == fid and reps[0]["done"] is None
+    assert client.post("/registry/api/admin/reports", json={"id": reps[0]["id"], "action": "takedown", "why": "stolen document"}, headers=H).status_code == 200
+    gone = client.post(API + f"/files/{fid}/status", json=owner.sign("status", fid), headers=H).json()
+    assert gone["state"] == "dead" and gone["reason"].startswith("taken down") and client.get("/registry/api/admin/reports").json()["reports"][0]["done"] == "takedown"

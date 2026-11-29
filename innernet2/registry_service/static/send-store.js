@@ -163,13 +163,13 @@
     const h = document.createElement('h3'); h.textContent = o.reader ? 'How this is protected' : 'Protection included with every send, free'; box.append(h);
     const ul = document.createElement('ul'); ul.className = 'plain checks';
     const tries = o.tries || 5;
-    [['End-to-end sealed', (o.reader ? 'Opened only here, on this device,' : 'Sealed on your device') + ' with AES-256. INNERNET\u2019s servers never see the content, the link secret or the PIN.'],
-      o.pq ? ['Safe against quantum computers', 'The content is sealed only with AES-256 and SHA-256. It has no public-key step, the part a quantum computer could break, so it cannot be recorded now and opened later.']
-           : ['Quantum note', 'Contributions are sealed to the sender\u2019s device key (P-256). That step is not quantum-safe; the rest is.'],
+    [['End-to-end sealed', (o.reader ? 'Opened only here, on this device,' : 'Sealed on your device') + ' with AES-256. INNERNET\u2019s servers never receive the content, the link secret or the PIN. This rests on the page code we serve, which is open source.'],
+      o.pq ? ['Content sealed against quantum computers', 'The content is sealed only with AES-256 and SHA-256, with no public-key step, so it cannot be recorded now and opened later. Signatures and payments still use today\u2019s methods.']
+           : ['Quantum note', 'Contributions are sealed to the sender\u2019s device key (P-256). That step is not quantum-safe; the rest of the content sealing is.'],
       ['Three-part key', 'Link secret + PIN + the keeper\u2019s part. None of them opens anything alone, and a stolen copy of our database opens nothing.'],
       ['PIN guarded', (o.strong ? '10 letters and digits, about a billion times more combinations than 6 digits. ' : '') + tries + ' wrong ' + (tries === 1 ? 'try' : 'tries') + (o.reader ? ' left' : '') + ', then it is destroyed for good. Each try is stretched 200,000 times.'],
       ['Every part checked', 'A changed, missing or reordered part is refused before anything is shown.'],
-      ['Gone when it ends', 'At the end the keeper\u2019s part is deleted, so what is left can never be opened.']].forEach(function (x) {
+      ['Ended for good', 'At the end the keeper deletes its key part, so the sealed bytes can never be opened again. A receiver who already opened it may have kept a copy.']].forEach(function (x) {
       const li = document.createElement('li'), b = document.createElement('strong'); b.textContent = x[0] + '. '; li.append(b, x[1]); ul.append(li);
     });
     box.append(ul);

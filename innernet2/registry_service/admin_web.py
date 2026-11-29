@@ -286,6 +286,28 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
             log("prices", "send", ", ".join(done)[:900], request)
         return {"changed": done, **send.price_sheet()}
 
+    @app.get(P + "/api/admin/reports")
+    def send_reports(request: Request):
+        admin_session(request)
+        rows = store.q("SELECT r.id, r.file, r.reason, r.contact, r.ts, r.done, f.state, f.size, f.created_at FROM send_reports r "
+                       "LEFT JOIN send_files f ON f.id = r.file ORDER BY r.done IS NOT NULL, r.id DESC LIMIT 200")
+        return {"reports": [dict(r) for r in rows]}
+
+    @app.post(P + "/api/admin/reports")
+    async def act_on_report(request: Request):
+        guard(request)
+        admin_session(request)
+        data = await body_json(request)
+        rid, what = int(data.get("id") or 0), str(data.get("action") or "")
+        r = store.one("SELECT file, done FROM send_reports WHERE id=?", (rid,))
+        if r is None or what not in ("takedown", "dismiss"):
+            raise HTTPException(422, "id of a report, and action takedown or dismiss")
+        if what == "takedown":
+            app.state.send_takedown(r["file"], str(data.get("why") or "it broke the terms"))
+        store.x("UPDATE send_reports SET done=? WHERE id=?", (what, rid))
+        log("report-" + what, r["file"], str(data.get("why") or "")[:300], request)
+        return {"ok": True}
+
     # ---- at scale: summary, paged and filtered tables, details, bulk actions ----
     from . import owners as own, presence, probe as probe_mod
 

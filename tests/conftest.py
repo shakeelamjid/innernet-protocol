@@ -15,6 +15,9 @@ from innernet2.node import create_app, initialize_node
 # Providers started by tests have no registry to register payments with (shared payout contracts);
 # the registry side of tx-claim is tested in test_registry_service.py.
 os.environ.setdefault("INNERNET_NO_TX_CLAIM", "1")
+# Tests send far more free sends from one address than the daily allowance; the allowance has its own test.
+os.environ.setdefault("INNERNET_SEND_FREE_PER_DAY", "100000")
+os.environ.setdefault("INNERNET_SEND_FREE_MB_DAY", "100000")
 
 
 @pytest.fixture

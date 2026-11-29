@@ -53,6 +53,7 @@ TAG = 16                       # AES-GCM tag added to each part
 SMALL = 4096                   # sealed preview / meta blobs
 PIN_TRIES = 5
 UPLOAD_WINDOW = 3600           # an upload that is not finished in this time is dropped
+PAID_UPLOAD = 3 * 86400         # a paid send has this long: the sender can come back and finish it
 DOWNLOAD_WINDOW = 2 * 3600     # how long one release may fetch the sealed bytes
 FRESH = 300                    # signed requests must be this recent (seconds)
 NOTE_BYTES = 16384             # a note (shown on screen, not downloaded) is at most this long
@@ -62,22 +63,23 @@ SCAN_BLOCKS = 1500             # how far back a payment is looked for (about 50 
 MB, DAY, USDC1 = 1 << 20, 86400, 1_000_000
 TERMS = (7, 30, 90, 365)       # storage periods, days
 SIZES = (10, 100, 1024)        # storage sizes, MB (the first is the free size)
-# The storage plan: one price for a size and a period (USDC, 6 decimals). Renewing costs the plan price again.
-PLAN = {(0, 7): 0, (0, 30): 500_000, (0, 90): 1_250_000, (0, 365): 4_000_000,
-        (1, 7): 500_000, (1, 30): 1_500_000, (1, 90): 4_000_000, (1, 365): 12_000_000,
-        (2, 7): 2_000_000, (2, 30): 5_000_000, (2, 90): 12_000_000, (2, 365): 40_000_000}
-# Add-ons: paid once, kept for the life of the send.
-PRICES = {"opening": 50_000, "unlimited": 500_000, "forward": 100_000, "open_after": 100_000, "open_until": 100_000,
-          "receipt": 50_000, "reply": 100_000, "control": 0, "holder": 250_000, "checkin": 1_000_000,
+# Pricing is three levels per send, and nothing else. Free: up to the free size, one opening, seven days.
+# Standard: your own rules for who and when. Advanced: anything that involves several people, or proof.
+# A paid level includes 30 days; keeping it longer is charged per GB per month. Selling takes 2.5% on the chain.
+LEVELS = {"standard": 1_000_000, "advanced": 5_000_000, "keep_gb_month": 20_000, "keep_min_month": 100_000}
+STD, ADV = 1, 10 ** 9          # not prices: marks that say which level a feature needs
+PLAN = {(s, t): (0 if (s, t) == (0, 7) else STD) for s in range(3) for t in TERMS}
+PRICES = {"opening": STD, "unlimited": STD, "forward": STD, "open_after": STD, "open_until": STD,
+          "receipt": STD, "reply": STD, "control": 0, "holder": ADV, "checkin": ADV,
           **{f"plan_{s}_{t}": v for (s, t), v in PLAN.items()}}
 ROOM_WINDOW = 600              # split custody: the needed keys must all arrive within this time
 RELEASE_DELAY = 86400          # a missed check-in can still be made good for this long, then the send is released
 ROOM_HOLD = 120                # once enough keys are in, the sealed keys stay available this long for every place to fetch
 ROOM_SEEN = 20                 # a location counts as present this long after it last asked
-MORE = {"recipient": 50_000, "succession": 500_000, "approver": 250_000, "duress": 500_000, "recovery": 0,
-        "view_only": 100_000, "view_timer": 100_000, "presence": 250_000, "card": 50_000, "summary": 50_000, "alarm": 100_000,
-        "record": 100_000, "witness": 100_000, "origin": 500_000, "name": 250_000, "chain": 100_000, "qr": 100_000,
-        "seat": 500_000, "version": 100_000, "device": 250_000, "node": 50_000}
+MORE = {"recipient": STD, "succession": ADV, "approver": ADV, "duress": ADV, "recovery": 0,
+        "view_only": STD, "view_timer": STD, "presence": ADV, "card": STD, "summary": STD, "alarm": STD,
+        "record": ADV, "witness": ADV, "origin": ADV, "name": STD, "chain": ADV, "qr": STD,
+        "seat": ADV, "version": STD, "device": STD, "node": ADV, "pay": STD}
 PRICES.update(MORE)
 CARDS = ("gift", "invite", "voucher", "letter")
 FLAGS = (("view_only", "Shown on screen only"), ("presence", "Visible only while all are present"), ("record", "Signed record"),
@@ -97,6 +99,8 @@ DOMAIN = "INNERNET/SEND-1"
 ID = re.compile(r"^[0-9a-f]{32}$")
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS send_free (k TEXT PRIMARY KEY, n INTEGER NOT NULL, bytes INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS send_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, file TEXT NOT NULL, reason TEXT NOT NULL, contact TEXT NOT NULL, ts INTEGER NOT NULL, done TEXT);
 CREATE TABLE IF NOT EXISTS send_prices (k TEXT PRIMARY KEY, micro INTEGER NOT NULL, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS send_files (
   id TEXT PRIMARY KEY, state TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
@@ -163,22 +167,12 @@ def usdc(micro: int) -> str:
     return f"{micro // USDC1}.{micro % USDC1:06d}"
 
 
-# What each price is, in the words the admin sees. Order is the order of the admin's Prices tab.
+# What each price is, in the words the admin sees.
 PRICE_GROUPS = (
-    ("Storage plans (size and period, paid upfront, renewal at the same price)",
-     [(f"plan_{r}_{t}", f"{('Up to 10 MB', 'Up to 100 MB', 'Up to 1 GB')[r]}, {t} days") for r in range(3) for t in (7, 30, 90, 365)]),
-    ("Opening and delivery", [("opening", "Each extra opening"), ("unlimited", "Unlimited openings"), ("forward", "May be passed on"),
-                              ("open_after", "Opens only after a date"), ("open_until", "Opens only until a date"),
-                              ("device", "Opens only on a device you approve"), ("receipt", "Read receipt"), ("reply", "Sealed reply")]),
-    ("People and keys", [("holder", "Each key holder (split custody)"), ("seat", "Each person who can add (contributions)"),
-                         ("recipient", "Each named person with their own PIN"), ("succession", "Succession"),
-                         ("approver", "Each approver"), ("checkin", "Release if you stop checking in"), ("duress", "Duress PIN")]),
-    ("Viewing rules", [("view_only", "Shown on screen only"), ("view_timer", "Shown for a set time"), ("presence", "Visible only while all are present")]),
-    ("Proof and records", [("record", "Signed record"), ("witness", "Witness link"), ("origin", "Signed origin (your domain)"),
-                           ("chain", "Hand-on chain"), ("qr", "Printed seal (QR)"), ("version", "Each new version"), ("alarm", "Alarm")]),
-    ("Presentation", [("card", "Card design"), ("summary", "Summary shown before opening"), ("name", "Link name")]),
-    ("Storage machines", [("node", "Each machine the send is spread on, per 30 days")]),
-    ("Always free (kept at 0 unless you decide otherwise)", [("control", "Sender control"), ("recovery", "Recovery code")]),
+    ("INNERNET Send: the whole price list", [("standard", "Standard send (up to 1 GB, 30 days, your rules for who and when)"),
+                                             ("advanced", "Advanced send (several people, approvals, collecting, proof)"),
+                                             ("keep_gb_month", "Keeping a paid send longer, per GB per month"),
+                                             ("keep_min_month", "Keeping a paid send longer, least per month")]),
 )
 PRICE_MAX = 10_000 * USDC1        # a typing slip cannot set a price above 10,000 USDC
 _price_db: dict = {"store": None, "at": 0.0, "rows": {}}
@@ -199,22 +193,45 @@ def _saved() -> dict:
 
 
 def prices() -> dict:
-    """The price list: the defaults in this file, then any price the admin saved on the Prices tab."""
-    out, saved = dict(PRICES), _saved()
+    """Which level each feature needs (marks, not money). The money is in levels()."""
+    return dict(PRICES)
+
+
+def levels() -> dict:
+    """The price list: the defaults in this file, then any price the admin saved."""
+    out, saved = dict(LEVELS), _saved()
     for k in out:
         if k in saved:
             out[k] = max(0, min(PRICE_MAX, saved[k]))
     return out
 
 
+def keep_price(days: int, plain: int) -> int:
+    """What it costs to keep plain bytes for days, at the per-GB monthly rate (never under the monthly least)."""
+    L = levels()
+    return max(1, math.ceil(days / 30.5)) * max(L["keep_min_month"], math.ceil(plain * L["keep_gb_month"] / (1 << 30)))
+
+
+def level_lines(marks: int, days: int, plain: int) -> list[tuple[str, int]]:
+    """Turn what a send uses into what it costs: one line for the level, one for time beyond the 30 days it includes."""
+    if not marks:
+        return []
+    L, adv = levels(), marks >= ADV
+    lines = [("Advanced send: several people, approvals, collecting or proof" if adv else "Standard send: your own rules for who and when",
+              L["advanced" if adv else "standard"])]
+    if days > 30:
+        lines.append((f"Kept {days} days: {math.ceil((days - 30) / 30.5)} more months", keep_price(days - 30, plain)))
+    return lines
+
+
 def price_sheet() -> dict:
-    saved, now = _saved(), prices()
+    saved, now = _saved(), levels()
     sale = None
     try:
         sale = _price_db["sale"]() if _price_db.get("sale") else None
     except Exception:  # noqa: BLE001
         sale = None
-    return {"groups": [{"title": t, "items": [{"key": k, "label": lab, "default": usdc(PRICES[k]), "price": usdc(now[k]),
+    return {"groups": [{"title": t, "items": [{"key": k, "label": lab, "default": usdc(LEVELS[k]), "price": usdc(now[k]),
                                                "changed": k in saved} for k, lab in items]} for t, items in PRICE_GROUPS],
             "sale": sale}
 
@@ -223,11 +240,11 @@ def set_prices(store, changes: dict, reset: list | None = None) -> list[str]:
     """Save prices from the admin. Values are USDC strings; returns what changed, for the audit log."""
     done, now = [], int(time.time())
     for k in reset or []:
-        if k in PRICES:
+        if k in LEVELS:
             store.x("DELETE FROM send_prices WHERE k=?", (k,))
             done.append(f"{k}=default")
     for k, v in (changes or {}).items():
-        if k not in PRICES:
+        if k not in LEVELS:
             raise HTTPException(422, f"unknown price {k}")
         try:
             m = round(float(str(v).strip()) * USDC1)
@@ -329,6 +346,9 @@ def limits() -> dict:
             "max_keep": int(num("INNERNET_SEND_MAX_DAYS", 7) * 86400),
             "total_bytes": int(num("INNERNET_SEND_TOTAL_GB", 10) * (1 << 30)),
             "per_ip_day": int(num("INNERNET_SEND_PER_IP_DAY", 30)),
+            "free_per_day": int(num("INNERNET_SEND_FREE_PER_DAY", 5)),              # free sends a day from one address
+            "free_mb_day": int(num("INNERNET_SEND_FREE_MB_DAY", 50)) * (1 << 20),    # free bytes a day from one address
+            "free_gb_day": int(num("INNERNET_SEND_FREE_GB_DAY", 20) * (1 << 30)),    # free bytes a day, everyone together
             "on": os.environ.get("INNERNET_SEND", "1") == "1"}
 
 
@@ -760,6 +780,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 raise HTTPException(422, "a paid period is 1 to 365 days")
             x["pay"] = pay
             del take                                        # no fee upfront: the share is taken from each payment, on the chain
+            lines.append(("Payment before opening", Pm["pay"]))
         if d.get("parent"):
             x["parent"] = str(d["parent"])
             if strict:
@@ -799,6 +820,18 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         if was["state"] in ("live", "spent"):
             bump("destroyed")
 
+    def settle(fid: str, want: int, found, now: int) -> bool:
+        """Record the payment of a new send and let its upload begin. False if another request did it first."""
+        try:
+            store.x("INSERT INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)", (found[0], fid, want, found[1], now, "send"))
+        except Exception:  # noqa: BLE001
+            return False
+        bump("paid")
+        bump("paid_micro", want)
+        store.x("UPDATE send_files SET state='uploading', paid_at=? WHERE id=?", (now, fid))
+        event(fid, "paid " + usdc(want) + " USDC", now)
+        return True
+
     def sweep(now: int | None = None) -> None:
         now = int(now or time.time())
         for r in store.q("SELECT id FROM send_files WHERE state='live' AND checkin_every>0 AND checkin_due<=?", (now - RELEASE_DELAY,)):
@@ -810,9 +843,17 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         for r in store.q("SELECT id, state, expires_at, die_at, half_life, created_at, price, pay_by, paid_at FROM send_files WHERE state!='dead'"):
             if r["state"] == "unpaid":
                 if now > r["pay_by"] + PAY_GRACE:
+                    found = None
+                    try:                                    # the sender may have paid and closed the page: look once more
+                        found = find_payment(r["price"], None) if payto else None
+                    except Exception:  # noqa: BLE001  (the chain could not be read: try again on the next sweep)
+                        if now < r["pay_by"] + 6 * 3600:
+                            continue
+                    if found and settle(r["id"], r["price"], found, now):
+                        continue
                     kill(r["id"], "not paid", now)
             elif r["state"] == "uploading":
-                if now - max(r["created_at"], r["paid_at"]) > UPLOAD_WINDOW * (6 if r["price"] else 1):
+                if now - max(r["created_at"], r["paid_at"]) > (PAID_UPLOAD if r["price"] else UPLOAD_WINDOW):
                     kill(r["id"], "upload not finished", now)
             elif r["state"] == "live" and now >= r["expires_at"] + (GRACE if r["paid_at"] else 0):
                 kill(r["id"], "its time ended and it was not renewed" if r["paid_at"] else "expired", now)
@@ -823,6 +864,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 if now >= left or now >= r["expires_at"]:
                     kill(r["id"], "opened", now)
         store.x("DELETE FROM send_tokens WHERE expires_at<?", (now,))
+        today = time.strftime("%Y%m%d", time.gmtime(now))
+        store.x("DELETE FROM send_free WHERE k NOT LIKE ? AND k != ?", (f"ip:{today}:%", f"all:{today}"))
         # Records of ended files are kept 30 days so the sender can still see what happened, then removed.
         old = [r["id"] for r in store.q("SELECT id FROM send_files WHERE state='dead' AND expires_at<?", (now - 30 * 86400,))]
         for fid in old:
@@ -934,6 +977,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             o["lines"].append((f"Spread on {sp} machines (any {SPREAD_K} rebuild it)", sp * math.ceil(o["keep"] / (30 * DAY)) * prices()["node"]))
         if not lim["all_rules"]:
             o["lines"] += o["more"]["lines"]
+        if not lim["all_rules"]:
+            o["uses"] = [label for label, n in o["lines"] if n]
+            o["lines"] = level_lines(sum(n for _, n in o["lines"]), math.ceil(o["keep"] / DAY), plain)
         o["total"] = sum(n for _, n in o["lines"])
         if holders and opens:                              # one opening is the holders together: each of their places releases once
             o["opens"] = opens * holders
@@ -987,8 +1033,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 "tier": "all" if lim["all_rules"] else "paid" if payto else "free", "pin_tries": PIN_TRIES,
                 "paid": {"on": bool(payto) and not lim["all_rules"], "max_bytes": lim["paid_max_bytes"], "max_keep": lim["paid_max_keep"],
                          "to": payto, "network": NETWORK_NAMES.get(network, network), "short_base": os.environ.get("INNERNET_SEND_SHORT_BASE", "").strip() or None, "sale": sale_public(), "terms": list(TERMS), "sizes": [lim["max_bytes"], SIZES[1] * MB, SIZES[2] * MB],
-                         "grace": GRACE, "spread": {"k": SPREAD_K, "min": SPREAD_MIN, "max": SPREAD_MAX, "machines": machine_count()}, "plan": [[usdc(prices()[f"plan_{r}_{t}"]) for t in TERMS] for r in range(3)],
-                         "prices": {k: usdc(v) for k, v in prices().items()}}}
+                         "grace": GRACE, "spread": {"k": SPREAD_K, "min": SPREAD_MIN, "max": SPREAD_MAX, "machines": machine_count()}, "levels": {k: usdc(v) for k, v in levels().items()}, "included_days": 30,
+                         "tier": {k: (2 if v >= ADV else 1 if v else 0) for k, v in prices().items() if not k.startswith("plan_")}}}
 
     @app.get(api + "/stats")
     def send_stats():
@@ -1002,7 +1048,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     async def quote(request: Request):
         guard(request)
         o = options(await body(request), check_on())
-        return {"lines": [{"label": k, "usdc": usdc(n)} for k, n in o["lines"]], "micro": o["total"], "total": usdc(o["total"])}
+        return {"lines": [{"label": k, "usdc": usdc(n)} for k, n in o["lines"]], "micro": o["total"], "total": usdc(o["total"]),
+                "uses": o.get("uses", [])}
 
     @app.post(api + "/files")
     async def create(request: Request):
@@ -1014,6 +1061,10 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         fid = str(d.get("id", ""))
         if not ID.match(fid):
             raise HTTPException(422, "id must be 32 hex characters")
+        free_key = None
+        if not lim["all_rules"]:
+            day = time.strftime("%Y%m%d", time.gmtime())
+            free_key = (f"ip:{day}:{ip}", f"all:{day}")
         short = d.get("short")
         if short is not None:
             short = str(short)
@@ -1042,6 +1093,16 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         fade = o["fade"]
         end = now + keep
         price = unique(o["total"]) if o["total"] else 0
+        if not price and free_key:                           # fair use: the free send has a daily allowance
+            zero = {"n": 0, "bytes": 0}
+            mine = store.one("SELECT n, bytes FROM send_free WHERE k=?", (free_key[0],)) or zero
+            everyone = store.one("SELECT n, bytes FROM send_free WHERE k=?", (free_key[1],)) or zero
+            if mine["n"] >= lim["free_per_day"] or mine["bytes"] + plain > lim["free_mb_day"]:
+                raise HTTPException(429, "that is today's free sends from this connection. They return tomorrow; a paid send works now")
+            if everyone["bytes"] + plain > lim["free_gb_day"]:
+                raise HTTPException(429, "today's free sending is used up for everyone. It returns at midnight UTC; a paid send works now")
+            for k in free_key:
+                store.x("INSERT INTO send_free(k, n, bytes) VALUES (?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1, bytes=bytes+excluded.bytes", (k, plain))
         room_hash, seats = None, None
         if o["holders"]:
             room_hash, seats = str(d.get("room_hash", "")), d.get("seat_hashes")
@@ -1081,7 +1142,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         os.chmod(path(fid), 0o600)
         P0 = prices()
         return {"id": fid, "upload": b64u(upload), "part": PART, "expires_at": end,
-                "renew": [{"days": t, "usdc": usdc(c)} for t in TERMS for c in [term_price(t, plain, P0, lim["max_bytes"])[1]] if c],
+                "renew": [{"days": t, "usdc": usdc(keep_price(t, plain))} for t in TERMS if t >= 30],
                 "lines": [{"label": k, "usdc": usdc(n)} for k, n in o["lines"]],
                 "pay": pay_info(price, now + PAY_WINDOW) if price else None}
 
@@ -1143,8 +1204,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 "claims": [{"device": c["device"], "name": c["name"], "code": c["code"], "at": c["at"], "approved": c["approved"]}
                            for c in store.q("SELECT device, name, code, at, approved FROM send_claims WHERE file=? ORDER BY at", (fid,))],
                 "locked": r["state"] == "live" and now >= r["expires_at"], "destroy_at": r["expires_at"] + (GRACE if r["paid_at"] else 0),
-                "renew": [{"days": t, "usdc": usdc(c)} for t in TERMS
-                          for c in [term_price(t, r["size"] - r["parts"] * TAG, prices(), limits()["max_bytes"])[1]] if c],
+                "renew": [{"days": t, "usdc": usdc(keep_price(t, r["size"] - r["parts"] * TAG))} for t in TERMS if t >= 30],
                 "pay": pay_info(r["price"], r["pay_by"]) if r["state"] == "unpaid" else
                        pay_info(r["ext_price"], r["ext_by"]) if r["state"] == "live" and r["ext_price"] and now <= r["ext_by"] + PAY_GRACE else None,
                 "extend_keep": r["ext_keep"] if r["ext_price"] else 0,
@@ -1209,9 +1269,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(422, "renew for " + ", ".join(str(t) for t in TERMS) + " days")
         if days < 1 or r["expires_at"] + days * DAY > now + 2 * lim["paid_max_keep"]:
             raise HTTPException(422, "a send can be paid for at most two years ahead")
-        total = term_price(days, plain, prices(), lim["max_bytes"])[1]
-        if not total and not lim["all_rules"]:
-            raise HTTPException(422, "that period is the free one; renew for a longer one")
+        total = keep_price(days, plain)                     # renewing costs the keeping rate on the day you renew
         if lim["all_rules"]:
             store.x("UPDATE send_files SET expires_at=expires_at+?, die_at=die_at+? WHERE id=?", (days * DAY, days * DAY, fid))
             event(fid, f"extended {days} days", now)
@@ -1321,6 +1379,45 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         store.x("UPDATE send_files SET " + ", ".join(sets) + " WHERE id=?", (*vals, fid))
         event(fid, "changed by the sender: " + ", ".join(said), now)
         return {"changed": said, **rules(row(fid))}
+
+    @app.post(api + "/files/{fid}/rekey")
+    async def rekey(fid: str, request: Request):
+        """Replace the sender key, for a sender whose key was seen by someone else. The old key stops working at once."""
+        guard(request)
+        d = await body(request)
+        owner_call(fid, "rekey", d)
+        new = str(d.get("recover_hash") or "")
+        if not HEX64.match(new):
+            raise HTTPException(422, "recover_hash is not well formed")
+        store.x("UPDATE send_files SET recover_hash=? WHERE id=?", (new, fid))
+        event(fid, "sender key replaced", int(time.time()))
+        return {"ok": True}
+
+    @app.post(api + "/report")
+    async def report(request: Request):
+        """Anyone can report a send. A person reads each report; a send that breaks the terms is taken down."""
+        guard(request)
+        limiter.check("send-report", client_ip(request), 10, 3600)
+        d = await body(request)
+        link, reason, contact = str(d.get("link") or ""), str(d.get("reason") or "").strip()[:1000], str(d.get("contact") or "").strip()[:200]
+        m = re.search(r"/s/([A-Za-z0-9]{8})(?![A-Za-z0-9])", link) or re.fullmatch(r"\s*([A-Za-z0-9]{8})\s*", link)
+        r = store.one("SELECT id FROM send_files WHERE short=?", (m.group(1),)) if m else None
+        if r is None:
+            m = re.search(r"(?<![0-9a-f])([0-9a-f]{32})(?![0-9a-f])", link.split("#")[0])
+            r = store.one("SELECT id FROM send_files WHERE id=?", (m.group(1),)) if m else None
+        if r is None:
+            raise HTTPException(404, "that link does not match a send on record. Paste the whole link; the part after # is not needed")
+        if len(reason) < 10:
+            raise HTTPException(422, "say what is wrong with it, in a sentence or two")
+        store.x("INSERT INTO send_reports(file, reason, contact, ts) VALUES (?,?,?,?)", (r["id"], reason, contact, int(time.time())))
+        return {"ok": True}
+
+    def takedown(fid: str, why: str) -> bool:
+        if store.one("SELECT 1 FROM send_files WHERE id=?", (fid,)) is None:
+            return False
+        kill(fid, "taken down: " + why[:200])
+        return True
+    app.state.send_takedown = takedown
 
     @app.post(api + "/files/{fid}/pack")
     async def pack(fid: str, request: Request):

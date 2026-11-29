@@ -4,6 +4,12 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- Three levels replace the per-feature price list: Free (free size, one opening, 7 days), Standard (1 USDC: 30 days, own rules), Advanced (5 USDC: several people, approvals, collecting, proof). Keeping beyond 30 days: 0.02 USDC per GB per month, least 0.10 a month. Four numbers on the admin "Send prices" tab; renewals cost the keeping rate on the day of renewal.
+- A payment made in time is found by the keeper itself, even with the sender's page closed; the browser keeps a paid send until it is stored and finishes it on return (3 days to finish).
+- The sender key can be replaced (`POST /files/{id}/rekey`); the old one stops working.
+- Free daily allowance per connection and for the whole service (`INNERNET_SEND_FREE_PER_DAY`, `_MB_DAY`, `_GB_DAY`; defaults 5 sends, 50 MB, 20 GB).
+- Anyone can report a send (`POST /report`); the admin "Reports" tab takes a send down or dismisses the report, audit-logged.
+- Wording corrected where it claimed more than the software does (dated release, quantum scope, what ends when a send ends).
 - The website's home page can hand a file or note to Send (`/registry/send?from=home`, passed inside the browser); a free-size send is sealed and sent at once.
 - Short links (`/s/<8 characters>#<22-character secret>`), copy and share buttons for the link and, separately, the PIN; the sender key is folded away, and opening one on a new device asks first.
 - Prices: set on the admin dashboard (tab "Send prices"), kept in the database, audit-logged; the `INNERNET_SEND_PRICES` variable is gone.
