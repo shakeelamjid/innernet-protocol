@@ -371,7 +371,7 @@
       if (!ADDR.test(to)) throw new Error('The fee wallet is an address: 0x and 40 characters.');
       const acct = await asOwner(phone);
       tsay('Approve the transaction in your wallet…');
-      await W.waitReceipt(await W.request('eth_sendTransaction', [{ from: acct, to: saleNow.factory, data: '0x' + W.SEL.publish + W.num(share) + W.pad(to) }]));
+      await W.waitReceipt(await W.send({ from: acct, to: saleNow.factory, data: '0x' + W.SEL.publish + W.num(share) + W.pad(to) }));
       tsay('Set: ' + (share / 100) + '% for new sales from now. It shows here and to sellers within a minute.');
     } catch (err) { tsay(W.friendly(err), true); }
   }
@@ -385,9 +385,10 @@
       const acct = await wallet(phone);
       const art = await (await fetch(I.BASE + '/static/term-factory.json')).json();
       tsay('Approve the transaction in your wallet…');
-      const r = await W.waitReceipt(await W.request('eth_sendTransaction', [{ from: acct, data: art.bytecode + W.pad(to) + W.num(share) }]));
-      if (!r || !r.contractAddress) throw new Error('The deployment was not confirmed. Check your wallet and try again.');
-      tsay('Sales factory deployed at ' + r.contractAddress + ', owned by ' + acct + '. In Coolify set INNERNET_SALE_FACTORY_' + (saleNow.chain_id === 8453 ? 'BASE' : 'BASE_SEPOLIA') + '=' + r.contractAddress + ' on the registry and redeploy.');
+      const made = await W.deploy(acct, art.bytecode + W.pad(acct) + W.pad(to) + W.num(share));
+      const owner = '0x' + (await W.call(made, '0x8da5cb5b')).slice(-40);
+      if (owner.toLowerCase() !== acct.toLowerCase()) throw new Error('A contract was made at ' + made + ' but its owner is not your wallet. Do not use it; try again.');
+      tsay('Sales factory deployed at ' + made + ', owned by ' + acct + '. In Coolify set INNERNET_SALE_FACTORY_' + (saleNow.chain_id === 8453 ? 'BASE' : 'BASE_SEPOLIA') + '=' + made + ' on the registry and redeploy.');
     } catch (err) { tsay(W.friendly(err), true); }
   }
   $('pd-deploy').addEventListener('click', function () { deploy(false); });

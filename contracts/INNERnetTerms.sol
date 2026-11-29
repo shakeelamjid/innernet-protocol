@@ -33,11 +33,14 @@ contract INNERnetTermFactory {
 
     modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
 
-    constructor(address feeRecipient_, uint16 feeBps_) {
+    /// @param owner_ The wallet that may set terms. Named here, not taken from the deployer, so the
+    ///               factory can be deployed through a deployment proxy by wallets that cannot create contracts directly.
+    constructor(address owner_, address feeRecipient_, uint16 feeBps_) {
+        if (owner_ == address(0)) revert INNERnetSplit.ZeroAddress();
         _check(feeRecipient_, feeBps_);
-        owner = msg.sender;
+        owner = owner_;
         _terms.push(Term(uint64(block.timestamp), feeBps_, feeRecipient_));
-        emit OwnerChanged(msg.sender);
+        emit OwnerChanged(owner_);
         emit TermPublished(0, uint64(block.timestamp), feeBps_, feeRecipient_);
     }
 

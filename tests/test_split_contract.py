@@ -123,7 +123,7 @@ def test_registry_reads_contract_over_rpc(env):
 def terms():
     w3 = Web3(EthereumTesterProvider())
     owner, fee_wallet, seller, other, stranger = w3.eth.accounts[:5]
-    f = deploy(w3, "INNERnetTermFactory", fee_wallet, 500, sender=owner)
+    f = deploy(w3, "INNERnetTermFactory", owner, fee_wallet, 500, sender=stranger)   # the owner is named, whoever deploys
     usdc = deploy(w3, "MockUSDC")
     return w3, f, usdc, dict(owner=owner, fee=fee_wallet, seller=seller, other=other, stranger=stranger)
 
@@ -193,3 +193,24 @@ def test_ownership_moves_in_two_steps(terms):
         f.functions.publish(100, a["fee"]).transact({"from": a["owner"]})           # the old owner has no power left
     f.functions.publish(100, a["fee"]).transact({"from": a["other"]})
     assert f.functions.feeBps().call() == 100
+
+
+# The deterministic deployment proxy that Base carries at 0x4e59b44847b379578588920cA78FbF26c0B4956C. Phone wallets that
+# refuse a transaction without a "to" deploy the factory through it: data = 32-byte salt + the factory's creation code.
+PROXY_CREATION = ("0x604580600e600039806000f350fe7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe0"
+                  "3601600081602082378035828234f58015156039578182fd5b8082525050506014600cf3")
+
+
+def test_the_factory_can_be_deployed_through_the_deployment_proxy(terms):
+    w3, f, usdc, a = terms
+    tx = w3.eth.send_transaction({"from": a["stranger"], "data": PROXY_CREATION})
+    proxy = w3.eth.get_transaction_receipt(tx).contractAddress
+    c = ART["contracts"]["INNERnetTermFactory"]
+    init = w3.eth.contract(abi=c["abi"], bytecode=c["bytecode"]).constructor(a["owner"], a["fee"], 500).data_in_transaction
+    salt = "ab" * 32
+    r = w3.eth.get_transaction_receipt(w3.eth.send_transaction({"from": a["stranger"], "to": proxy, "data": "0x" + salt + init[2:], "gas": 3_000_000}))
+    assert r.contractAddress is None and len(r.logs) == 2                           # no address in the receipt: it is read from the new contract's first event
+    made = at(w3, "INNERnetTermFactory", r.logs[0]["address"])
+    assert made.functions.owner().call() == a["owner"] and made.functions.feeBps().call() == 500 and made.functions.feeRecipient().call() == a["fee"]
+    made.functions.publish(400, a["fee"]).transact({"from": a["owner"]})            # the named owner, not the proxy, holds the power
+    assert made.functions.feeBps().call() == 400

@@ -7,6 +7,37 @@
   function eth() { return prov || window.ethereum; }
   function pad(addr) { return '0'.repeat(24) + addr.slice(2).toLowerCase(); }
   function word(hex, i) { return '0x' + hex.slice(2 + 64 * i + 24, 2 + 64 * (i + 1)); }
+  let chain = 0;                         // the chain the connected wallet was asked to use
+  /* Send a transaction from the connected wallet. Phone wallets are given every field (chain, nonce, gas, value),
+     because some refuse a request that leaves any of them out. */
+  async function send(tx) {
+    const t = Object.assign({ value: '0x0' }, tx);
+    if (prov) {
+      try {
+        if (chain) t.chainId = '0x' + chain.toString(16);
+        t.nonce = await eth().request({ method: 'eth_getTransactionCount', params: [t.from, 'pending'] });
+        const est = BigInt(await eth().request({ method: 'eth_estimateGas', params: [{ from: t.from, to: t.to, data: t.data, value: '0x0' }] }));
+        t.gas = '0x' + (est * 13n / 10n + 20000n).toString(16);
+      } catch (e) { /* the wallet fills in what it can */ }
+    }
+    return eth().request({ method: 'eth_sendTransaction', params: [t] });
+  }
+  const PROXY = '0x4e59b44847b379578588920cA78FbF26c0B4956C';   // the deterministic deployment proxy carried by Base
+  /* Deploy a contract and return its address. Through the deployment proxy when the chain has it, so the request has
+     a "to" (phone wallets refuse one without); otherwise as a plain creation. The contract must emit an event in its
+     constructor: through the proxy its address is read from that event. */
+  async function deploy(account, initcode) {
+    const code = await eth().request({ method: 'eth_getCode', params: [PROXY, 'latest'] }).catch(function () { return '0x'; });
+    if (code && code.length > 4) {
+      const salt = Array.from(crypto.getRandomValues(new Uint8Array(32)), function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+      const r = await waitReceipt(await send({ from: account, to: PROXY, data: '0x' + salt + initcode.slice(2) }));
+      if (!r.logs || !r.logs.length) throw new Error('The deployment did not create the contract. Nothing was changed; try again.');
+      return r.logs[0].address;
+    }
+    const r = await waitReceipt(await eth().request({ method: 'eth_sendTransaction', params: [{ from: account, data: initcode }] }));
+    if (!r.contractAddress) throw new Error('The deployment was not confirmed. Check your wallet and try again.');
+    return r.contractAddress;
+  }
   async function call(to, data) { return eth().request({ method: 'eth_call', params: [{ to: to, data: data }, 'latest'] }); }
   async function waitReceipt(hash) {
     for (let i = 0; i < 120; i++) {
@@ -48,6 +79,7 @@
     const rpcMap = {};
     rpcMap[net.chain_id] = (cfg.rpc || {})[net.caip2] || (net.chain_id === 8453 ? 'https://mainnet.base.org' : 'https://sepolia.base.org');
     prov = await window.InnernetWC.connect({ projectId: cfg.walletconnect.project_id, chainId: net.chain_id, rpcMap: rpcMap, onUri: onUri });
+    chain = net.chain_id;
     return (await prov.request({ method: 'eth_accounts' }))[0];
   }
   async function connect(chainId) {
@@ -55,6 +87,7 @@
     if (!eth()) throw new Error('No browser wallet here. Use the wallet app on your phone instead, or install MetaMask, Rabby or Trust Wallet in this browser and reload.');
     const accounts = await eth().request({ method: 'eth_requestAccounts' });
     await ensureChain(chainId);
+    chain = chainId;
     return accounts[0];
   }
   async function splitOf(factory, receiver) {
@@ -83,10 +116,10 @@
       const code = await eth().request({ method: 'eth_getCode', params: [x.to, 'latest'] });
       if (!code || code === '0x') {
         onStatus('Confirm in your wallet: create your sales contract…');
-        await waitReceipt(await eth().request({ method: 'eth_sendTransaction', params: [{ from: account, to: factory, data: '0x' + SEL.createAt + num(x.term) + pad(receiver) }] }));
+        await waitReceipt(await send({ from: account, to: factory, data: '0x' + SEL.createAt + num(x.term) + pad(receiver) }));
       }
       onStatus('Confirm the collection in your wallet…');
-      await waitReceipt(await eth().request({ method: 'eth_sendTransaction', params: [{ from: account, to: x.to, data: '0x' + SEL.release + pad(token) }] }));
+      await waitReceipt(await send({ from: account, to: x.to, data: '0x' + SEL.release + pad(token) }));
       done++;
     }
     return done;
@@ -96,6 +129,6 @@
     return (err && (err.message || err.reason)) || 'Something went wrong. Try again.';
   }
   function request(method, params) { return eth().request({ method: method, params: params }); }
-  window.InnernetWallet = { SEL: SEL, connect: connect, connectPhone: connectPhone, request: request, ensureChain: ensureChain, splitOf: splitOf, findOrCreate: findOrCreate, collectTerms: collectTerms, num: num,
+  window.InnernetWallet = { SEL: SEL, connect: connect, connectPhone: connectPhone, request: request, ensureChain: ensureChain, splitOf: splitOf, findOrCreate: findOrCreate, collectTerms: collectTerms, num: num, send: send, deploy: deploy,
     waitReceipt: waitReceipt, call: call, pad: pad, friendly: friendly };
 })();
