@@ -14,7 +14,6 @@
   function say(text, err) { $('msg').textContent = text || ''; $('msg').classList.toggle('error', !!err); }
   function end(title, text) { $('title').textContent = title; $('lede').textContent = text; ['ask', 'custody', 'side', 'collect'].forEach(function (s) { $(s).hidden = true; }); invite(true); }
   /* After opening, and on every screen that ends here: invite the receiver to send their own, and show the ad box of a free send. */
-  let adShown = false;
   function invite(ended) {
     if (ended) {
       $('inv-h').textContent = 'Send something this private yourself';
@@ -24,15 +23,6 @@
     fetch(St.BASE + '/send/api/stats').then(function (r) { return r.ok ? r.json() : null; }).then(function (t) {
       if (t && t.sent >= 100) { $('inv-count').textContent = t.sent.toLocaleString() + ' sealed sends so far.'; $('inv-count').hidden = false; }
     }).catch(function () {});
-    if (info && info.ad && !adShown) {
-      adShown = true;
-      const f = document.createElement('iframe');
-      f.src = info.ad.src; f.width = info.ad.w; f.height = info.ad.h; f.title = 'Advertisement'; f.loading = 'lazy';
-      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
-      f.setAttribute('referrerpolicy', 'no-referrer');
-      f.style.maxWidth = '100%';
-      $('ad-box').append(f); $('ad-slot').hidden = false;
-    }
   }
   function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; }
   function fail(e) { end('Something went wrong', e.message); }

@@ -921,15 +921,6 @@
 
   function showDone(r) {
     if ($('done-acct')) $('done-acct').hidden = signedIn();
-    const adBox = $('done-ad-box'); adBox.textContent = '';
-    $('done-ad').hidden = !(r.free && lim.paid && lim.paid.ad);
-    if (!$('done-ad').hidden) {                       // a free send: the ad box, a frame from a separate address that cannot see this page
-      const a = lim.paid.ad, f = document.createElement('iframe');
-      f.src = a.src; f.width = a.w; f.height = a.h; f.title = 'Advertisement'; f.loading = 'lazy'; f.style.maxWidth = '100%';
-      f.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox');
-      f.setAttribute('referrerpolicy', 'no-referrer');
-      adBox.append(f);
-    }
     $('done-film').textContent = ''; if (r.film) $('done-film').append(r.film.el);
     $('link').textContent = r.rec.shared || r.rec.link; $('pin').textContent = C.showPin(r.rec.pin);
     shareBars(r.rec.shared || r.rec.link, C.showPin(r.rec.pin), r.rec.from);
