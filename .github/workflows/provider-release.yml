@@ -57,6 +57,24 @@ jobs:
               -o "$RUNNER_TEMP/dist/innernet-provider-$os-$arch$ext" .
           done
           cp install.sh install.ps1 "$RUNNER_TEMP/dist/"
+      - name: Tools for the desktop app
+        if: steps.rel.outputs.new == 'yes'
+        run: |
+          set -eu
+          sudo apt-get update -q && sudo apt-get install -y -q nsis zip
+          # rcodesign: ad-hoc signs the macOS app bundle on Linux (Apple silicon runs only signed code)
+          if curl -fsSL -o /tmp/rcs.tar.gz https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/apple-codesign-0.29.0-x86_64-unknown-linux-musl.tar.gz; then
+            tar -xzf /tmp/rcs.tar.gz -C /tmp && sudo install /tmp/apple-codesign-0.29.0-*/rcodesign /usr/local/bin/
+          else
+            echo "::warning::rcodesign not downloaded: the macOS bundle keeps only the program's own ad-hoc signature"
+          fi
+      - name: Build the desktop app
+        if: steps.rel.outputs.new == 'yes'
+        working-directory: provider
+        run: |
+          set -eu
+          TAG="${{ steps.rel.outputs.tag }}"
+          sh pack/build.sh "$RUNNER_TEMP/dist" "${TAG#provider-v}"
           cd "$RUNNER_TEMP/dist" && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish release
         if: steps.rel.outputs.new == 'yes'
@@ -69,5 +87,5 @@ jobs:
           fi
           gh release create "$TAG" "$RUNNER_TEMP"/dist/* --target "$GITHUB_SHA" \
             --title "innernet-provider ${TAG#provider-v}" \
-            --notes "IRM-1 draft provider CLI (testnet). Verify downloads against SHA256SUMS. Installed providers update themselves." \
+            --notes "IRM-1 draft provider: the command-line tool (innernet-provider-*) and the desktop app (INNERNET-*, innernet-app-*). Not signed by Microsoft or notarised by Apple. Verify downloads against SHA256SUMS. Installed machines update themselves." \
             --prerelease
