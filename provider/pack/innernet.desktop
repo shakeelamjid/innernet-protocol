@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=INNERNET
+Comment=Connect this machine to the INNERNET network
+Exec=innernet-app
+Icon=innernet
+Terminal=false
+Categories=Network;Utility;

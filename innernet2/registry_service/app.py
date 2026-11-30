@@ -774,6 +774,8 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
 
     @app.get(P + "/dl/{tag}/{name}")
     def dl_file(tag: str, name: str):
+        if tag == "latest":                                  # fixed links for download buttons: the newest release's file
+            tag = downloads.latest() or ""
         url = downloads.file_url(tag, name)
         if url is None:
             raise HTTPException(404, "no such release file")

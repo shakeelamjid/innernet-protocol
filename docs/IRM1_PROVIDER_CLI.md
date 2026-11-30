@@ -18,6 +18,29 @@ irm https://innernetcorp.com/install.ps1 | iex
 
 The installers find the newest `provider-v*` release through the GitHub API, or, when that is unavailable or rate-limited, from `provider/LATEST` in the repository (update that file with every release). They download the build for your system and refuse to install if its SHA-256 does not match `SHA256SUMS` in the same release. Signed releases (so a compromised GitHub account cannot ship a bad binary) are planned. You can also build from source with Go 1.23+: `cd provider && go build -o innernet-provider .`
 
+## The desktop app
+
+The same program with a window, for people who do not use a terminal. Downloads (from the newest release, through
+`/registry/dl/latest/<file>`):
+
+| System | File | First open |
+|---|---|---|
+| Windows | `INNERNET-Setup-windows-x64.exe` | Installs for this user, no admin; SmartScreen: More info, Run anyway |
+| macOS (Apple silicon / Intel) | `INNERNET-macOS-arm64.zip` / `INNERNET-macOS-intel.zip` | Drag to Applications; System Settings, Privacy & Security, Open Anyway |
+| Linux | `INNERNET-linux-amd64.tar.gz` / `-arm64` | `./install-linux.sh`: `~/.local/bin`, menu entry, icon |
+
+The app is built with `-X main.flavor=app`: opened without arguments it runs `innernet-provider app`, which serves a page
+on `127.0.0.1` (random port, random token handed to the window once, checked host name, a custom header on every
+change) and opens it as an app window in Edge, Chrome or Brave, or as a browser tab. Its buttons run the terminal
+commands (`start --mode web`, `status`, `pause`, `resume`, `service install`, `login`, `update`), so the window and the
+terminal always do the same. The setup's question about reaching the machine (test the port again, or connect out)
+is answered with two buttons. The window closes itself 90 seconds after its page is gone; the background service
+keeps serving. One window per computer: opening the app again brings back the running one.
+
+Updates: the app updates itself to the `innernet-app-<os>-<arch>` file of the newest release, except on macOS, where
+the bundle is replaced from the download page. Builds: `provider/pack/build.sh` (NSIS for the Windows installer,
+`rcodesign` for the ad-hoc macOS signature), run by the release workflow. Not signed by Microsoft or notarised by Apple.
+
 ## Set up with one command
 
 The installer starts setup by itself (`INNERNET_NO_START=1` installs only). You can also run `innernet-provider start` any time.

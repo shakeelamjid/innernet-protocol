@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>INNERNET machine</title>
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="app.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <img src="logo.svg" alt="INNERNET" class="logo">
+    <span class="what">Machine</span>
+    <span class="ver" id="ver"></span>
+  </header>
+
+  <main>
+    <!-- not set up yet -->
+    <section id="v-start" hidden>
+      <h1>Connect this machine</h1>
+      <p class="lede">Share spare storage and bandwidth with the INNERNET network and get paid in USDC on Base. Your machine key stays on this computer.</p>
+      <ul class="need">
+        <li><strong>A passkey</strong><span>On this computer or your phone. You make it on the website in a few seconds.</span></li>
+        <li><strong>A wallet address</strong><span>Where your earnings go: Trust Wallet, MetaMask, Rabby or Coinbase Wallet.</span></li>
+        <li><strong>About five minutes</strong><span>This window does the work on this machine; you choose on the website.</span></li>
+      </ul>
+      <button class="btn main" type="button" id="go-connect">Connect this machine</button>
+      <p class="small"><a href="#" data-open="help">What you earn and what you share</a></p>
+    </section>
+
+    <!-- setup running -->
+    <section id="v-job" hidden>
+      <h1 id="job-h">Checking this machine…</h1>
+      <div class="code-box" id="code-box" hidden>
+        <span class="label">Your machine code</span>
+        <code id="code"></code>
+        <button class="btn" type="button" id="copy-code">Copy</button>
+      </div>
+      <p class="lede" id="job-lede">This takes a few seconds.</p>
+      <div class="row" id="claim-row" hidden>
+        <button class="btn main" type="button" id="open-claim">Open the website</button>
+        <span class="small">Enter the code there, sign in with your passkey, choose what to share, then press Apply.</span>
+      </div>
+      <div class="ask" id="reach" hidden>
+        <p><strong>People on the internet cannot reach this machine yet.</strong> Usually a home router blocks it. You can open the port on your router and test again, or connect out instead: through an INNERNET relay, which always works.</p>
+        <div class="row">
+          <button class="btn main" type="button" data-key="o">Connect out instead</button>
+          <button class="btn" type="button" data-key="r">Test again</button>
+        </div>
+      </div>
+      <details class="log" id="log-box"><summary>What this machine is doing</summary><pre id="log"></pre></details>
+      <p class="msg" id="job-msg" role="status"></p>
+      <div class="row"><button class="btn" type="button" id="job-cancel">Cancel</button><button class="btn" type="button" id="job-close" hidden>Close</button></div>
+    </section>
+
+    <!-- set up: how it is doing -->
+    <section id="v-home" hidden>
+      <h1 id="m-name">This machine</h1>
+      <p class="lede" id="m-line"></p>
+      <div class="tiles">
+        <div class="tile" id="t-listing"><span class="label">Listing</span><strong></strong><em></em></div>
+        <div class="tile" id="t-online"><span class="label">Online</span><strong></strong><em></em></div>
+        <div class="tile" id="t-service"><span class="label">Runs in the background</span><strong></strong><em></em></div>
+        <div class="tile" id="t-earned"><span class="label">Earned, 30 days</span><strong></strong><em></em></div>
+      </div>
+      <div class="row wrap">
+        <button class="btn main" type="button" id="do-service" hidden>Run in the background</button>
+        <button class="btn" type="button" id="do-dashboard">Earnings and payments</button>
+        <button class="btn" type="button" data-open="setup">Change what you share</button>
+        <button class="btn" type="button" id="do-pause">Pause new files</button>
+        <button class="btn" type="button" id="do-update">Check for updates</button>
+      </div>
+      <p class="msg" id="home-msg" role="status"></p>
+      <details class="more">
+        <summary>More</summary>
+        <p class="small">Machine code <code id="m-code"></code> · provider <code id="m-id"></code></p>
+        <p class="small">Closing this window does not stop the machine: the background service keeps serving and starts with the computer.</p>
+        <div class="row wrap">
+          <button class="btn" type="button" id="do-again">Set up again</button>
+          <button class="btn" type="button" id="do-unservice">Stop running in the background</button>
+        </div>
+      </details>
+    </section>
+  </main>
+</body>
+</html>

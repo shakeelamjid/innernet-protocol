@@ -28,6 +28,9 @@ var version = "0.3.0-draft" // set at build time with -ldflags "-X main.version=
 const defaultRegistry = "https://innernetcorp.com/registry/v1"
 
 func main() {
+	if len(os.Args) < 2 && flavor == "app" { // the desktop app, opened by a double click
+		os.Args = append(os.Args, "app")
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -37,6 +40,8 @@ func main() {
 	switch cmd {
 	case "start":
 		err = cmdStart(args)
+	case "app":
+		err = cmdApp(args)
 	case "init":
 		err = cmdInit(args)
 	case "payout":
@@ -96,6 +101,7 @@ func usage() {
 	fmt.Print(`innernet-provider ` + version + ` - rent out storage, bandwidth or compute on INNERNET (IRM-1 draft, testnet)
 
 Setup
+  app                  the same, in a small window instead of this terminal
   start                one-command setup: checks this machine, then set up on the website or here
   init                 step-by-step setup in the terminal: what you offer, prices
   payout 0x...         find (or open the page to create) the payout contract for your wallet

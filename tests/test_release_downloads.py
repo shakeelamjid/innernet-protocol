@@ -44,6 +44,10 @@ def test_latest_picks_the_highest_published_release_and_falls_back():
         "https://github.com/owner/repo/releases/download/provider-v0.6.0/innernet-provider-darwin-arm64"
     for tag, name in (("v1.0.0", "SHA256SUMS"), ("provider-v0.6.0", "../secrets"), ("provider-v0.6.0", "x.exe")):
         assert r.file_url(tag, name) is None
+    for name in ("INNERNET-Setup-windows-x64.exe", "INNERNET-macOS-arm64.zip", "INNERNET-macOS-intel.zip", "INNERNET-linux-amd64.tar.gz",
+                 "innernet-app-windows-amd64.exe", "innernet-app-linux-arm64"):                  # the desktop app
+        assert r.file_url("provider-v0.8.0", name).endswith("/provider-v0.8.0/" + name)
+    assert r.file_url("provider-v0.8.0", "INNERNET-macOS-x86.zip") is None
 
 
 @pytest.mark.skipif(platform.system() not in ("Linux", "Darwin") or not shutil.which("sh"), reason="POSIX shell needed")

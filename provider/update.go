@@ -38,7 +38,9 @@ var (
 )
 
 func updatesOff() bool {
-	return os.Getenv("INNERNET_NO_UPDATE") == "1" || !reVersion.MatchString(version)
+	// A macOS app bundle is replaced as a whole from the download page: changing the program inside
+	// it would break the bundle.
+	return os.Getenv("INNERNET_NO_UPDATE") == "1" || !reVersion.MatchString(version) || (flavor == "app" && runtime.GOOS == "darwin")
 }
 
 // newer reports whether tag (provider-vX.Y.Z) is newer than the running version.
@@ -59,6 +61,9 @@ func newer(tag, cur string) bool {
 
 func assetName() string {
 	n := "innernet-provider-" + runtime.GOOS + "-" + runtime.GOARCH
+	if flavor == "app" { // the desktop build updates to the desktop build
+		n = "innernet-app-" + runtime.GOOS + "-" + runtime.GOARCH
+	}
 	if runtime.GOOS == "windows" {
 		n += ".exe"
 	}
