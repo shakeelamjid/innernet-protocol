@@ -56,6 +56,6 @@ class Releases:
         return f"https://github.com/{self.repo}/releases/download/{tag}/{name}"
 
     def installer_url(self, name: str) -> str | None:
-        if name not in ("install.sh", "install.ps1"):
+        if name not in ("install.sh", "install.ps1", "install-app.sh", "install-app.ps1"):
             return None
         return f"https://raw.githubusercontent.com/{self.repo}/main/provider/{name}"

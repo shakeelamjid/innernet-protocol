@@ -72,6 +72,12 @@
     try {
       st = await call('/api/state' + (fresh ? '?fresh=1' : ''));
       $('ver').textContent = 'v' + st.version;
+      const u = st.update;
+      $('upd').hidden = !u;
+      if (u) {
+        $('upd-text').textContent = 'Version ' + u.version + ' is ready.' + (u.how === 'image' ? ' Pull the new image to update.' : u.how === 'download' ? ' Download it and replace INNERNET in Applications.' : '');
+        $('upd-go').textContent = u.how === 'download' ? 'Download' : 'Update now'; $('upd-go').hidden = u.how === 'image';
+      }
       const j = st.job;
       if (j && j.done && !j.error && j.kind !== 'connect' && j.kind !== 'again' && jobSeen !== j.started + ':' + j.kind + ':done') {
         jobSeen = j.started + ':' + j.kind + ':done';            // a quick command: back to the overview, with its last line
@@ -102,6 +108,7 @@
   $('do-unservice').addEventListener('click', function () { run('unservice'); });
   $('do-dashboard').addEventListener('click', function () { run('dashboard'); });
   $('do-update').addEventListener('click', function () { run('update'); });
+  $('upd-go').addEventListener('click', function () { run('update'); });
   $('do-pause').addEventListener('click', function () { run($('do-pause').dataset.act || 'pause'); });
   $('job-cancel').addEventListener('click', function () { call('/api/run', { action: 'cancel' }).then(function () { refresh(true); }); });
   $('job-close').addEventListener('click', function () { if (st && st.job) jobSeen = st.job.started + ':' + st.job.kind + ':done'; refresh(true); });

@@ -789,6 +789,14 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
     def installer_ps1():
         return RedirectResponse(downloads.installer_url("install.ps1"), status_code=302)
 
+    @app.get(P + "/install-app.sh")
+    def installer_app_sh():
+        return RedirectResponse(downloads.installer_url("install-app.sh"), status_code=302)
+
+    @app.get(P + "/install-app.ps1")
+    def installer_app_ps1():
+        return RedirectResponse(downloads.installer_url("install-app.ps1"), status_code=302)
+
     @app.get(P + "/v1/terms")
     def terms_all():
         return {k: terms.current(k) for k in terms.KINDS}

@@ -45,3 +45,5 @@ a { color: var(--text); }
 .more { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 10px; }
 code { font-family: ui-monospace, monospace; }
 @media (max-width: 480px) { .tiles { grid-template-columns: 1fr; } .code-box { flex-wrap: wrap; } }
+.upd { display: flex; align-items: center; gap: 14px; padding: 10px 26px; border-bottom: 1px solid #fff; font-size: 14px; }
+.upd span { margin-right: auto; }

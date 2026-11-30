@@ -65,9 +65,12 @@ type appJob struct {
 }
 
 type appServer struct {
-	mu       sync.Mutex
-	token    string
-	host     string
+	mu        sync.Mutex
+	token     string
+	host      string
+	anyHost   bool   // in a container the page is reached by this machine's address on the network
+	container bool   // the container keeps serving by itself: no background service to install
+	latest    string // the newest release, checked every few hours: the window offers it
 	job      *appJob
 	seen     time.Time
 	status   *statusView
@@ -81,8 +84,14 @@ func cmdApp(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if url, ok := runningApp(); ok { // one window: a second double click brings back the first
-		if !*noWindow {
+	return runApp("127.0.0.1:0", *noWindow, false)
+}
+
+// runApp serves the window's page. listen 127.0.0.1:0 is the desktop app; another address is the
+// container, reached from a browser on the same network with the token printed in its log.
+func runApp(listen string, noWindow, container bool) error {
+	if url, ok := runningApp(); ok && !container { // one window: a second double click brings back the first
+		if !noWindow {
 			openAppWindow(url)
 		}
 		fmt.Println(url)
@@ -95,7 +104,7 @@ func cmdApp(args []string) error {
 	if p, err := filepath.EvalSymlinks(exe); err == nil {
 		exe = p
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		return err
 	}
@@ -103,8 +112,10 @@ func cmdApp(args []string) error {
 	if _, err := rand.Read(tb); err != nil {
 		return err
 	}
-	s := &appServer{token: hex.EncodeToString(tb), host: ln.Addr().String(), seen: time.Now().Add(2 * time.Minute), exe: exe}
+	s := &appServer{token: hex.EncodeToString(tb), host: ln.Addr().String(), seen: time.Now().Add(2 * time.Minute), exe: exe,
+		anyHost: container, container: container}
 	url := "http://" + s.host + "/?t=" + s.token
+	go s.watchUpdates()
 	if err := os.MkdirAll(home(), 0o700); err == nil {
 		raw, _ := json.Marshal(map[string]any{"url": url, "pid": os.Getpid()})
 		_ = os.WriteFile(appLockPath(), raw, 0o600)
@@ -114,7 +125,7 @@ func cmdApp(args []string) error {
 	go func() {
 		for range time.Tick(5 * time.Second) {
 			s.mu.Lock()
-			idle := time.Since(s.seen) > appIdleAfter && (s.job == nil || s.job.Done)
+			idle := !s.container && time.Since(s.seen) > appIdleAfter && (s.job == nil || s.job.Done)
 			s.mu.Unlock()
 			if idle {
 				_ = srv.Close()
@@ -122,7 +133,10 @@ func cmdApp(args []string) error {
 			}
 		}
 	}()
-	if *noWindow {
+	if container {
+		_, port, _ := net.SplitHostPort(s.host)
+		fmt.Printf("INNERNET machine: open http://<this server's address>:%s/?t=%s in a browser on your network to set it up and manage it.\n", port, s.token)
+	} else if noWindow {
 		fmt.Println(url)
 	} else {
 		openAppWindow(url)
@@ -179,7 +193,7 @@ func (s *appServer) routes() http.Handler {
 // guard: only this computer, only under the address it listens on, only with the token.
 func (s *appServer) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != s.host {
+		if r.Host != s.host && !s.anyHost {
 			http.Error(w, "wrong host", http.StatusForbidden)
 			return
 		}
@@ -213,7 +227,13 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func (s *appServer) handleState(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"version": version, "flavor": flavor, "os": runtime.GOOS, "set_up": alreadySetUp(),
-		"site": strings.TrimSuffix(defaultRegistry, "/registry/v1")}
+		"site": strings.TrimSuffix(defaultRegistry, "/registry/v1"), "container": s.container}
+	s.mu.Lock()
+	if s.latest != "" && newer(s.latest, version) {
+		out["update"] = map[string]any{"version": strings.TrimPrefix(s.latest, "provider-v"),
+			"how": map[bool]string{true: "image", false: map[bool]string{true: "download", false: "self"}[flavor == "app" && runtime.GOOS == "darwin"]}[s.container]}
+	}
+	s.mu.Unlock()
 	if c, err := loadConfig(); err == nil {
 		out["machine"] = map[string]any{"name": c.Name, "port": c.Port, "network": c.Network, "storage_gib": c.Storage, "relay_gib": c.RelayCap}
 		if alreadySetUp() {
@@ -252,6 +272,21 @@ func (s *appServer) cachedStatus(c *Config, fresh bool) *statusView {
 	s.status, s.statusAt = &v, time.Now()
 	s.mu.Unlock()
 	return &v
+}
+
+// watchUpdates looks for a newer release now and every six hours, so the window can offer it.
+func (s *appServer) watchUpdates() {
+	if !reVersion.MatchString(version) || os.Getenv("INNERNET_NO_UPDATE_CHECK") == "1" {
+		return
+	}
+	for {
+		if t := latestTag(); t != "" {
+			s.mu.Lock()
+			s.latest = t
+			s.mu.Unlock()
+		}
+		time.Sleep(6 * time.Hour)
+	}
 }
 
 // The commands a button runs. Each is the terminal command, so the window and the terminal

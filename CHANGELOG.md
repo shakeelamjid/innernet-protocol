@@ -4,6 +4,7 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- App v0.8.2: a notice in the window when a newer version is out (Update now; on macOS, Download). One-line installers that show a caution, check the SHA-256 and install without the system block: `curl -fsSL https://innernetcorp.com/install-app.sh | sh` (macOS, Linux) and `irm https://innernetcorp.com/install-app.ps1 | iex` (Windows). The Windows installer installs silently with /S.
 - Desktop app for machines (provider v0.8.1, `docs/IRM1_PROVIDER_CLI.md`): Windows installer, macOS app, Linux bundle. Connect a machine with a button and a passkey on the website, then see listing, online, background service and earnings, pause and resume, open the dashboard, change what is shared. The same program as the command, with a window on 127.0.0.1. Not from an app store; first-open steps on the Run a machine page.
 - No ad boxes on the send, result or open pages. (The ad settings in Admin stay, unused.)
 - Resumable uploads and downloads (`docs/SEND1_SEALED_FILE_SEND.md`): a lost connection pauses instead of failing. An upload goes on from the last part the keeper stored, also after the page was closed (a file over 200 MB is chosen again). A download goes on from the last part fetched, also after the page was closed, without using another opening, while its 2-hour download token lasts. A free upload now has 24 hours to finish instead of 1.
