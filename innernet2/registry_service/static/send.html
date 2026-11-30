@@ -159,7 +159,7 @@
             <label class="addon lock"><span class="check"><input type="radio" name="lock" value="pin" checked><span><strong>One person, with a PIN</strong><b class="price">included</b></span></span>
               <p>You send the link and tell the PIN. It opens on the first device that has both.</p></label>
             <label class="addon lock paid"><span class="check"><input type="radio" name="lock" value="named"><span><strong>Several people, each with their own PIN</strong><b class="price" data-p="recipient" data-s=" per person"></b></span></span>
-              <p>The same link for all, a different PIN for each person you name. You see who opened it. It can also pass from one person to the next if it is not claimed in time.</p></label>
+              <p>The same link for all, a different PIN for each person you name. You see who opened it. It can also pass from one person to the next if it is not opened in time.</p></label>
             <label class="addon lock paid"><span class="check"><input type="radio" name="lock" value="keys"><span><strong>Several people together, each with a key</strong><b class="price" data-p="holder" data-s=" per person"></b></span></span>
               <p>One link for everyone and a separate key for each person you name. It opens only when the keys are added together: each from their own device while all have the link open, or all on one screen.</p></label>
             <label class="addon lock"><span class="check"><input type="radio" name="lock" value="open"><span><strong>Anyone with the link</strong><b class="price">included</b></span></span>
@@ -189,13 +189,10 @@
           </div>
           <div class="addons one paid" id="pin-extras">
               <div class="addon">
-                <label class="check"><input id="o-forward" type="checkbox"><span><strong>More than one device</strong><b class="price" data-p="forward"></b></span></label>
-                <p>By default only the first device that opens it can open it again. This lets any device with link and PIN open it.</p>
+                <label class="check"><input id="o-forward" type="checkbox"><span><strong>Any device</strong><b class="price" data-p="forward"></b></span></label>
+                <p>By default it stays on the device that opens it first. This lets them open it again on any device, with the link and PIN.</p>
               </div>
-              <div class="addon">
-                <label class="check"><input id="o-device" type="checkbox"><span><strong>Only on a device I approve</strong><b class="price" data-p="device"></b></span></label>
-                <p>Link and PIN alone open nothing. The receiver asks from their device and sees a 4-digit code; you see the same code, check with them, and approve. Passing the link to someone else is then useless.</p>
-              </div>
+              <input id="o-device" type="checkbox" hidden>
               <div class="addon">
                 <label class="check"><input id="o-approve" type="checkbox"><span><strong>Approvers must release it first</strong><b class="price" data-p="approver" data-s=" per approver"></b></span></label>
                 <p>People you name approve the release from their own link. Approving shows them nothing. Until enough approve, it does not open.</p>

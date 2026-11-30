@@ -4,6 +4,7 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- Plainer choices, no "approve a device" step: "Only a device you approve" is removed from the app and the home page (the keeper still honours it on older sends). "More than one device" is now "Any device". Succession texts say "open" instead of "claim". Use groups read "Seek: get things from others" and "Sell: get paid".
 - Accounts (ACCT-1, `docs/ACCT1_ACCOUNTS.md`), optional:
   - People choose an `@username`, a password and get a recovery code once.
   - Companies use their website as the username and prove it with a TXT record. They add members (`name@domain`) with temporary passwords and per-member limits (USDC a month, apps, GB a month).

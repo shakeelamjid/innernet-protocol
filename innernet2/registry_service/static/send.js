@@ -188,7 +188,7 @@
     ['inbox', 'Document inbox', 'Clients send you documents sealed. Only you read them.'],
     ['joint', 'Joint custody', 'A key for each person. It opens only when they add their keys together.'],
     ['gone', 'If I stop checking in', 'Held while you check in. Released to your key holders if you go silent.'],
-    ['succession', 'Pass it down a line', 'First person has a week; if they do not claim it, it goes to the next.'],
+    ['succession', 'Pass it down a line', 'The first person has a week to open it. If they do not, it goes to the next.'],
     ['board', 'Company secret with approvers', 'Named approvers release it; they never see it. An alarm tells you.'],
     ['glass', 'Break-glass credentials', 'Opens once, visible for five minutes, with an alarm and a signed record.'],
     ['sell', 'Sell a file or report', 'Each reader pays before it opens. Nothing to pay for selling upfront.'],
@@ -212,7 +212,7 @@
     ['deliver', 'Deliver work after payment', 'Your client pays your wallet, then the work opens. Made for freelancers.'],
     ['proof', 'Prove I had this on this date', 'A signed, dated record that this exact file existed, without showing it.']];
   /* How each use presents itself: its group on the home screen, and the words of its setup screen. */
-  const GROUPS = [['everyday', 'Everyday'], ['send', 'Send something'], ['hold', 'Hold it until the right moment'], ['collect', 'Collect from others'], ['sell', 'Get paid']];
+  const GROUPS = [['everyday', 'Everyday'], ['send', 'Send something'], ['hold', 'Hold it until the right moment'], ['collect', 'Seek: get things from others'], ['sell', 'Sell: get paid']];
   const INFO = {
     burn: ['send'], until: ['send', 'Seal it until a date', 'The keeper will not release its key part before the time you set, to anyone.'],
     first: ['send', 'First to open wins', 'Send the same link to many people. It opens for the first one and for nobody after.'],
@@ -222,7 +222,7 @@
     custody: ['send', 'Evidence or sample custody', 'Each person who opens it can seal it on to the next. Every hand is recorded.'],
     joint: ['hold', 'Joint custody', 'Name the people. Each gets a key; it opens only when they add their keys together.'],
     gone: ['hold', 'Release if I stop checking in', 'It stays closed while you check in. If you go silent, the people holding keys can open it.'],
-    succession: ['hold', 'Pass it down a line', 'The first person has a set time to claim it. If they do not, it passes to the next.'],
+    succession: ['hold', 'Pass it down a line', 'The first person has a set time to open it. If they do not, it passes to the next.'],
     board: ['hold', 'Release with approvers', 'People you name must approve before it opens. Approving shows them nothing.'],
     tender: ['collect', 'Open a tender or ask for quotations', 'Write what bidders must fill in. They add sealed offers and can change them until your deadline; then all open together.', 'What should bidders read first?', 'The tender notice, terms or instructions.'],
     inbox: ['collect', 'Set up a sealed inbox', 'You get one link to give to clients. What they send is sealed to you; nobody else can read it.', 'What should people see when they open your link?', 'For example: Please send your signed forms and ID here.'],
@@ -288,7 +288,7 @@
       { t: 'number', id: 'every', label: 'You check in every how many days', value: 30, min: 1, max: 90 }],
       apply: function (v) { $('o-names').value = v.names; $('o-every').value = v.every; $('o-need').value = Math.max(1, Math.min(2, lines('o-names', 20).length)); } },
     succession: { fields: [{ t: 'content', mode: 'either', label: 'What is passed down?' }, { t: 'names', id: 'names', label: 'Who, in order, one per line', ph: 'First person\nSecond person' },
-      { t: 'number', id: 'days', label: 'Days each person has to claim it', value: 7, min: 1, max: 90 }],
+      { t: 'number', id: 'days', label: 'Days each person has to open it', value: 7, min: 1, max: 90 }],
       apply: function (v) { $('o-rnames').value = v.names; $('o-succ-days').value = v.days; } },
     board: { fields: [{ t: 'content', mode: 'either', label: 'The secret' }, { t: 'names', id: 'names', label: 'Approvers, one per line', ph: 'Approver 1\nApprover 2\nApprover 3' },
       { t: 'number', id: 'need', label: 'How many must approve', value: 2, min: 1, max: 10 }],
@@ -1422,7 +1422,7 @@
           if (o.until) { $('o-win-b').checked = true; $('o-until').value = o.until; }
           if (o.checkin) { $('o-checkin').checked = true; $('o-every').value = o.checkin; }
           if (o.slot) { $('o-slot').checked = true; $('o-slot-a').value = o.slot.from; $('o-slot-b').value = o.slot.to; }
-          if (o.device === 'any') { $('o-forward').checked = true; } else if (o.device === 'approve') { $('o-device').checked = true; }
+          if (o.device === 'any') { $('o-forward').checked = true; } 
           if (o.screen) $('o-viewonly').checked = true;
           if (o.timer) { $('o-timer').checked = true; $('o-timer-min').value = o.timer; }
           if (Array.isArray(o.keys) && o.keys.length >= 2) {                   // a group: a key each, opened only together
