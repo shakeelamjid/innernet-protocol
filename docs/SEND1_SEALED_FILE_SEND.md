@@ -108,6 +108,11 @@ Browser requests carry the header `X-Innernet: 1`. Signed requests are ECDSA P-2
 - **Next:** the keeper share is split over several independent keeper machines and the sealed pieces go to storage providers (STO-1), paid in USDC, so no single operator can break a rule. The client and the link format do not change.
 - **Later:** sealing to a known receiver's key (contacts), and passing a file on with the sender's permission.
 
+## Resuming an upload or a download
+
+- **Upload.** Until every part is stored, the browser keeps the send's upload token and content key (a key object it will not export), and the content itself up to 200 MB. A bigger file is chosen again on resume and must have the same size and date. Resume asks the keeper how many parts it has (`status` returns `got`) and goes on from there. A part sent again is accepted without being written twice, and a write cut short is overwritten by the next try. A free send has 24 hours to finish uploading; a paid one 3 days.
+- **Download.** A file of more than one part, not screen-only, is kept in the receiver's browser while it downloads: the download token, the content key as a key object, and the sealed parts fetched so far. A dropped connection pauses it (each part is first tried again), and it goes on when the browser is back online or Resume is pressed. If the page is closed, opening the link again on that device offers to finish it, without using another opening, until the download token ends (2 hours after opening). Everything kept is deleted when the file is complete or discarded.
+
 ## Accounts and tailored wizards
 
 Accounts are optional and are described in `ACCT1_ACCOUNTS.md`. With an account, a send can be paid from the balance (`from_balance: true` on create), and the sender can choose to show their username to the receiver (`show_account`).

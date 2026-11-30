@@ -47,6 +47,13 @@
         <p class="note">Your key leaves this device sealed. The keeper passes sealed keys on only when enough are in, and cannot read a key or a name.</p>
       </section>
 
+      <section class="card frame step" id="dlr" hidden>
+        <h2>Finish your download</h2>
+        <p id="dlr-text"></p>
+        <div class="actions"><button class="btn btn-light" type="button" id="dlr-go">Resume download</button><button class="btn" type="button" id="dlr-drop">Discard it</button></div>
+        <p class="msg" id="dlr-msg" role="status"></p>
+      </section>
+
       <section class="card frame step" id="ask" hidden>
         <h2 id="from"></h2>
         <p class="sender-line" id="sender" hidden></p>
@@ -108,6 +115,10 @@
         <div id="film"></div>
         <div class="bar" id="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-pct="0%"></div>
         <ol class="six" id="six"></ol>
+        <div class="dl-pause" id="dl-pause" hidden role="status">
+          <p id="dl-pause-text"></p>
+          <div class="actions"><button class="btn btn-light" type="button" id="dl-pause-go">Resume download</button></div>
+        </div>
       </section>
 
       <section class="card frame step" id="got" hidden>

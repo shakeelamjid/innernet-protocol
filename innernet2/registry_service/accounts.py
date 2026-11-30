@@ -77,6 +77,18 @@ CREATE INDEX IF NOT EXISTS acct_company ON acct(company)
 
 APPS = ("send",)
 
+# The company space: a drop is a send made for one account, with its link and PIN sealed to that account's receiving key.
+TEAM_SCHEMA = """
+CREATE TABLE IF NOT EXISTS acct_drops (id TEXT PRIMARY KEY, company INTEGER NOT NULL, sender INTEGER NOT NULL, to_acct INTEGER NOT NULL,
+  file TEXT NOT NULL, envelope TEXT NOT NULL, size INTEGER NOT NULL, kind TEXT NOT NULL DEFAULT 'file', created INTEGER NOT NULL,
+  opened INTEGER NOT NULL DEFAULT 0, hidden_to INTEGER NOT NULL DEFAULT 0, hidden_from INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS acct_drops_to ON acct_drops(to_acct, created);
+CREATE INDEX IF NOT EXISTS acct_drops_from ON acct_drops(sender, created);
+CREATE INDEX IF NOT EXISTS acct_drops_company ON acct_drops(company, created)
+"""
+ENVELOPE_MOST = 4096
+RULE_KEEP = (1, 3, 7, 30, 90, 365)
+
 
 def b64u(b: bytes) -> str:
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
@@ -148,6 +160,13 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
     for stmt in SCHEMA.strip().split(";"):
         if stmt.strip():
             store.x(stmt)
+    have_cols = {r["name"] for r in store.q("PRAGMA table_info(acct)")}
+    for col in ("recv_pub", "recv_priv"):                 # the receiving key: public half in the clear, private half sealed with the vault key
+        if col not in have_cols:
+            store.x(f"ALTER TABLE acct ADD COLUMN {col} TEXT")
+    for stmt in TEAM_SCHEMA.strip().split(";"):
+        if stmt.strip():
+            store.x(stmt)
     api = P + "/acct/api"
     cookie = "__Host-innernet_acct" if settings.cookie_secure else "innernet_acct"
     pepper = hashlib.sha256(b"innernet-acct-salt" + str(settings.db_path).encode() + secrets.token_bytes(0)).digest()
@@ -211,6 +230,15 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
             v = {}
         return {"usdc_month": v.get("usdc_month"), "gb_month": v.get("gb_month"), "apps": v.get("apps") or {}}
 
+    def rules_of(company: dict) -> dict:
+        """What a company asks of every send its members make. Kept with the company's own account."""
+        try:
+            v = json.loads(company.get("limits") or "{}")
+        except ValueError:
+            v = {}
+        r = v.get("rules") or {}
+        return {"keep_days_max": r.get("keep_days_max"), "view_only": bool(r.get("view_only")), "outside": r.get("outside", True) is not False}
+
     def verified(a: dict | None) -> bool:
         return bool(a and a["kind"] == "company" and a["verified"] and a["status"] == "active")
 
@@ -248,6 +276,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
             lim = limits_of(a)
             out["limits"] = {"usdc_month": usdc(lim["usdc_month"]) if lim["usdc_month"] is not None else None,
                              "gb_month": lim["gb_month"], "apps": {k: usdc(v) for k, v in lim["apps"].items() if v is not None}}
+        out["recv_pub"], out["recv_priv"] = a.get("recv_pub"), a.get("recv_priv")
+        if comp is not None:
+            out["rules"] = rules_of(comp)
         if a["kind"] == "company":
             out["record"] = {"host": "_innernet." + a["name"], "value": "innernet-verify=" + (a["token"] or ""), "checked_at": a["checked_at"]}
         return out
@@ -811,6 +842,164 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
         end_sessions(m["id"])
         return {"ok": True}
 
+    # ---- the company space: people, drops, rules, log --------------------------------------------------
+
+    def team_of(a: dict) -> dict:
+        """The company an account belongs to (a member's, or the company itself), proven and active."""
+        c = company_of(a)
+        if c is None:
+            raise HTTPException(403, "only a company and its members have a company space")
+        if not verified(c):
+            raise HTTPException(409, "the company's DNS record was not found at the last check, so its space is paused")
+        return c
+
+    def people_of(c: dict) -> list[dict]:
+        rows = [c] + [dict(r) for r in store.q("SELECT * FROM acct WHERE company=? AND kind='member' AND status='active' ORDER BY display", (c["id"],))]
+        return rows
+
+    @app.post(api + "/recv")
+    async def set_recv(request: Request):
+        """This account's receiving key: made in the browser. The private half arrives sealed with the vault key."""
+        guard(request)
+        a = need(request)
+        d = await body(request)
+        pub = b64u(unb64u(d.get("pub"), 65))
+        priv = b64u(unb64u(d.get("priv"), most=1024))
+        store.x("UPDATE acct SET recv_pub=?, recv_priv=? WHERE id=?", (pub, priv, a["id"]))
+        return {"ok": True}
+
+    @app.get(api + "/people")
+    def people(request: Request):
+        a = need(request)
+        c = team_of(a)
+        out = []
+        for p in people_of(c):
+            if p["id"] == a["id"]:
+                continue
+            out.append({"name": p["name"], "shown": shown(p), "display": p["display"], "kind": p["kind"], "pub": p.get("recv_pub"),
+                        "ready": bool(p.get("recv_pub")) and not p["must_change"]})
+        return {"company": c["name"], "company_display": c["display"], "people": out, "rules": rules_of(c)}
+
+    @app.post(api + "/drops")
+    async def make_drops(request: Request):
+        """After the sender's browser made a send, it leaves its link and PIN, sealed to each receiver's key, in their Received list."""
+        guard(request)
+        a = need(request)
+        c = team_of(a)
+        limiter.check("acct-drop", client_ip(request), 2000, 86400)
+        d = await body(request, most=256 << 10)
+        fid = str(d.get("file") or "")
+        if not re.fullmatch(r"[0-9a-f]{32}", fid):
+            raise HTTPException(422, "file is the id of a send")
+        f = store.one("SELECT account, size, kind, state FROM send_files WHERE id=?", (fid,))
+        if f is None or f["account"] != a["id"]:
+            raise HTTPException(404, "that send is not yours")
+        got = d.get("to")
+        if not isinstance(got, list) or not 1 <= len(got) <= 50:
+            raise HTTPException(422, "to is a list of 1 to 50 people")
+        now, made = int(time.time()), []
+        for t in got:
+            name, env = str((t or {}).get("name") or "").lower(), str((t or {}).get("envelope") or "")
+            p = by_name(name)
+            if p is None or p["status"] != "active" or (p["id"] != c["id"] and p["company"] != c["id"]) or p["id"] == a["id"]:
+                raise HTTPException(404, f"{name} is not in {c['display']}")
+            if not p.get("recv_pub"):
+                raise HTTPException(409, f"{name} has not signed in yet, so there is no key to seal to")
+            if not env or len(env) > ENVELOPE_MOST:
+                raise HTTPException(422, "each person needs a sealed envelope of at most 4 KB")
+            unb64u(env, most=ENVELOPE_MOST)
+            did = secrets.token_hex(16)
+            store.x("INSERT INTO acct_drops(id, company, sender, to_acct, file, envelope, size, kind, created) VALUES (?,?,?,?,?,?,?,?,?)",
+                    (did, c["id"], a["id"], p["id"], fid, env, int(f["size"]), str(f["kind"] or "file"), now))
+            made.append({"id": did, "to": p["name"]})
+        return {"drops": made}
+
+    def drop_row(r: dict, mine_in: bool) -> dict:
+        f = store.one("SELECT state, expires_at, reason FROM send_files WHERE id=?", (r["file"],))
+        other = acct_row(r["sender"] if mine_in else r["to_acct"])
+        return {"id": r["id"], "file": r["file"], "size": r["size"], "kind": r["kind"], "created": r["created"], "opened": r["opened"],
+                "who": shown(other) if other else "?", "who_display": other["display"] if other else "",
+                "envelope": r["envelope"] if mine_in else None, "pub": acct_row(r["to_acct"]).get("recv_pub") if mine_in else None,
+                "state": f["state"] if f else "dead", "expires_at": f["expires_at"] if f else 0, "reason": f["reason"] if f else "ended"}
+
+    @app.get(api + "/drops")
+    def list_drops(request: Request):
+        a = need(request)
+        got = [drop_row(dict(r), True) for r in store.q("SELECT * FROM acct_drops WHERE to_acct=? AND hidden_to=0 ORDER BY created DESC LIMIT 300", (a["id"],))]
+        sent = [drop_row(dict(r), False) for r in store.q("SELECT * FROM acct_drops WHERE sender=? AND hidden_from=0 ORDER BY created DESC LIMIT 300", (a["id"],))]
+        return {"received": got, "sent": sent, "new": sum(1 for x in got if not x["opened"] and x["state"] in ("live", "uploading"))}
+
+    def own_drop(a: dict, did: str) -> dict:
+        r = store.one("SELECT * FROM acct_drops WHERE id=?", (did,))
+        if r is None or a["id"] not in (r["to_acct"], r["sender"]):
+            raise HTTPException(404, "no such drop")
+        return dict(r)
+
+    @app.post(api + "/drops/{did}/opened")
+    async def drop_opened(did: str, request: Request):
+        guard(request)
+        a = need(request)
+        r = own_drop(a, did)
+        if r["to_acct"] == a["id"] and not r["opened"]:
+            store.x("UPDATE acct_drops SET opened=? WHERE id=?", (int(time.time()), did))
+        return {"ok": True}
+
+    @app.post(api + "/drops/{did}/hide")
+    async def drop_hide(did: str, request: Request):
+        guard(request)
+        a = need(request)
+        r = own_drop(a, did)
+        store.x(f"UPDATE acct_drops SET {'hidden_to' if r['to_acct'] == a['id'] else 'hidden_from'}=1 WHERE id=?", (did,))
+        return {"ok": True}
+
+    @app.post(api + "/company/rules")
+    async def company_rules(request: Request):
+        guard(request)
+        c = company_only(request)
+        d = await body(request)
+        keep = d.get("keep_days_max")
+        if keep in (None, "", 0, "0"):
+            keep = None
+        else:
+            try:
+                keep = int(keep)
+            except (TypeError, ValueError):
+                raise HTTPException(422, "the longest keep is a number of days")
+            if keep not in RULE_KEEP:
+                raise HTTPException(422, "the longest keep is 1, 3, 7, 30, 90 or 365 days, or none")
+        try:
+            v = json.loads(c.get("limits") or "{}")
+        except ValueError:
+            v = {}
+        v["rules"] = {"keep_days_max": keep, "view_only": bool(d.get("view_only")), "outside": d.get("outside", True) is not False}
+        store.x("UPDATE acct SET limits=? WHERE id=?", (json.dumps(v), c["id"]))
+        return {"ok": True, "rules": rules_of(acct_row(c["id"]))}
+
+    @app.get(api + "/company/log")
+    def company_log(request: Request):
+        """Who sent what to whom inside the company, and when it was opened. Names, sizes and times: never contents."""
+        c = company_only(request)
+        out = []
+        for r in store.q("SELECT d.created, d.opened, d.size, d.kind, s.name AS sender, t.name AS receiver FROM acct_drops d "
+                         "JOIN acct s ON s.id=d.sender JOIN acct t ON t.id=d.to_acct WHERE d.company=? ORDER BY d.created DESC LIMIT 500", (c["id"],)):
+            out.append(dict(r))
+        return {"log": out}
+
+    def send_rules(a: dict, keep: int, extras: dict, outside: bool) -> None:
+        """A company's rules for its members' sends. Raises when a send breaks one."""
+        if a["kind"] != "member":
+            return
+        c = company_of(a)
+        if c is None:
+            return
+        r = rules_of(c)
+        if r["keep_days_max"] and keep > int(r["keep_days_max"]) * DAY:
+            raise HTTPException(422, f"{c['display']} keeps sends at most {r['keep_days_max']} days")
+        if r["view_only"] and not extras.get("view_only"):
+            raise HTTPException(422, f"{c['display']} asks for every send to be shown on screen only, with no download")
+        if outside and not r["outside"]:
+            raise HTTPException(403, f"{c['display']} allows sends only to people in the company")
+
     # ---- for the operator --------------------------------------------------------------------------
 
     def overview() -> dict:
@@ -854,5 +1043,6 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
     api_obj.overview = overview
     api_obj.refund_done = refund_done
     api_obj.usdc = usdc
+    api_obj.send_rules = send_rules
     app.state.accounts = api_obj
     return api_obj

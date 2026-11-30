@@ -38,6 +38,86 @@
   function fail(e) { end('Something went wrong', e.message); }
   async function who() { const d = await St.deviceKey(); return { device: d, pub: await C.publicRaw(d) }; }
 
+  /* A download in progress, kept on this device so it can be finished after a lost connection or a closed page,
+     without using another opening: the download token, the content key (as a key object the browser will not export),
+     and the sealed parts already fetched. Kept for big files only, never for screen-only sends; removed when done. */
+  const dl = (function () {
+    function db() {
+      return new Promise(function (ok, bad) {
+        const r = indexedDB.open('innernet-download', 1);
+        r.onupgradeneeded = function () { r.result.createObjectStore('d', { keyPath: 'id' }); r.result.createObjectStore('c', { keyPath: 'k' }); };
+        r.onsuccess = function () { ok(r.result); }; r.onerror = function () { bad(r.error); };
+      });
+    }
+    function run(names, mode, fn) {
+      return db().then(function (d) { return new Promise(function (ok, bad) { const tx = d.transaction(names, mode), q = fn(tx); tx.oncomplete = function () { ok(q && q.result); }; tx.onerror = function () { bad(tx.error); }; }); });
+    }
+    return {
+      get: function (fid) { return run(['d'], 'readonly', function (t) { return t.objectStore('d').get(fid); }); },
+      put: function (v) { return run(['d'], 'readwrite', function (t) { return t.objectStore('d').put(v); }); },
+      part: function (fid, n, data, got) {
+        return run(['d', 'c'], 'readwrite', function (t) {
+          t.objectStore('c').put({ k: fid + ':' + n, data: data });
+          const g = t.objectStore('d').get(fid); g.onsuccess = function () { if (g.result) { g.result.got = got; t.objectStore('d').put(g.result); } };
+        });
+      },
+      chunk: function (fid, n) { return run(['c'], 'readonly', function (t) { return t.objectStore('c').get(fid + ':' + n); }).then(function (v) { return v && v.data; }); },
+      del: function (fid, parts) { return run(['d', 'c'], 'readwrite', function (t) { t.objectStore('d').delete(fid); for (let n = 0; n < parts; n++) t.objectStore('c').delete(fid + ':' + n); }); }
+    };
+  })();
+  function waitMs(ms) { return new Promise(function (ok) { setTimeout(ok, ms); }); }
+  /* The connection dropped: say so and wait for Resume, or for the browser to come back online. */
+  function pausedAt(n, parts) {
+    $('dl-pause').hidden = false;
+    $('dl-pause-text').textContent = 'The connection dropped at part ' + (n + 1) + ' of ' + parts + ' (' + Math.round(100 * n / parts) + '% fetched). Nothing is lost, and no opening is used again: it goes on from here when you are back online.';
+    return new Promise(function (ok) {
+      function go() { window.removeEventListener('online', go); $('dl-pause').hidden = true; ok(); }
+      $('dl-pause-go').onclick = go; window.addEventListener('online', go);
+    });
+  }
+  /* Fetch and open the sealed parts from `from` on. Each part is tried again; a lost connection pauses, it does not fail. */
+  async function fetchParts(s, out, from, onFirst) {
+    for (let n = from; n < s.parts; n++) {
+      steps.set(4, 'run', 'Part ' + (n + 1) + ' of ' + s.parts + ': fetched sealed, opened here.', n / s.parts);
+      let resp = null;
+      for (let tries = 0; !resp; tries++) {
+        try { resp = await St.api('GET', '/files/' + id + '/parts/' + n, null, { 'X-Send-Token': s.token }); }
+        catch (e) {
+          if (e.status === 403) throw new Error('The time to download this is over (it lasts ' + Math.round(DL_HOURS) + ' hours from opening). Ask the sender to send it again.');
+          if (e.status === 404 || e.status === 410) throw e;
+          if (tries < 3) { await waitMs(1500 * (tries + 1)); continue; }
+          await pausedAt(n, s.parts); tries = -1;
+        }
+      }
+      const sealed = new Uint8Array(await resp.arrayBuffer());
+      if (n === 0 && onFirst) onFirst(sealed, resp);
+      out.push(await C.openPart(s.key, id, n, s.parts, sealed));
+      if (s.keep) await dl.part(id, n, sealed, n + 1).catch(function () {});
+      steps.set(4, 'run', null, (n + 1) / s.parts);
+    }
+  }
+  const DL_HOURS = 2;
+
+  /* Finish a download kept on this device: the parts already here, then the rest. */
+  async function resumeDownload(saved) {
+    $('dlr').hidden = true; $('ask').hidden = true; $('work').hidden = false; $('film').hidden = true;
+    [0, 1, 2, 3].forEach(function (i) { steps.set(i, 'done'); });
+    const out = [];
+    for (let n = 0; n < saved.got; n++) {
+      const sealed = await dl.chunk(id, n);
+      if (!sealed) { saved.got = n; break; }
+      out.push(await C.openPart(saved.key, id, n, saved.parts, sealed));
+      steps.set(4, 'run', 'Part ' + (n + 1) + ' of ' + saved.parts + ': already on this device.', (n + 1) / saved.parts);
+    }
+    await fetchParts({ key: saved.key, parts: saved.parts, token: saved.token, keep: true }, out, saved.got);
+    steps.set(4, 'done', saved.parts + ' parts opened. Each seal matched, so nothing was changed on the way.');
+    const blob = new Blob(out, { type: saved.meta.type });
+    if (blob.size !== saved.meta.size) throw new Error('it is not complete');
+    steps.set(5, 'done', St.size(saved.meta.size) + ', complete and unchanged.');
+    dl.del(id, saved.parts).catch(function () {});
+    return { blob: blob, meta: saved.meta, rel: saved.rel };
+  }
+
   async function start() {
     if (!window.crypto || !crypto.subtle || !window.indexedDB) return end('This browser cannot open sealed files', 'Use a current browser on a secure (https) page.');
     if (!id && path && path[3]) {
@@ -64,6 +144,20 @@
       return end(e.status === 404 ? 'This does not exist' : 'This link does not work', e.status === 404 ? 'It may have ended more than 30 days ago, or the link is wrong.' : e.message);
     }
     $('custody').hidden = true;
+    const saved = info.state !== 'dead' ? await dl.get(id).catch(function () { return null; }) : null;
+    if (saved && saved.until > Date.now()) {
+      stepsFor();
+      $('lede').textContent = 'Part of it is already on this device.';
+      $('dlr').hidden = false;
+      $('dlr-text').textContent = '"' + saved.meta.name + '" (' + St.size(saved.meta.size) + ') stopped downloading: ' + saved.got + ' of ' + saved.parts + ' parts are on this device (' +
+        Math.round(100 * saved.got / saved.parts) + '%). Finish it before ' + St.when(Math.floor(saved.until / 1000)) + '. It does not use another opening.';
+      $('dlr-go').onclick = function () {
+        $('dlr-go').disabled = true;
+        resumeDownload(saved).then(show).catch(function (e) { $('work').hidden = true; $('dlr').hidden = false; $('dlr-go').disabled = false; $('dlr-msg').textContent = e.message; $('dlr-msg').classList.add('error'); });
+      };
+      $('dlr-drop').onclick = function () { dl.del(id, saved.parts).then(function () { location.reload(); }); };
+      return;
+    } else if (saved) dl.del(id, saved.parts).catch(function () {});
     if (info.state === 'dead') return end('This is gone', 'It was destroyed (' + info.reason + '). The link no longer opens anything.');
     if (info.state === 'uploading') return end('Not ready yet', 'The sender has not finished sending this. Try again in a minute.');
     if (info.state === 'spent') return end('This was already opened', 'It could be opened ' + (info.max_opens === 1 ? 'once' : info.max_opens + ' times') + ', and that is used up.');
@@ -97,13 +191,7 @@
       (info.max_opens === 1 ? 'It opens once and is then destroyed.' : info.max_opens ? '' : 'It opens any number of times until it ends.') +
       (info.forward || info.named || info.max_opens !== 1 ? '' : ' Only on the first device that opens it.') + (info.open_until ? ' The window closes ' + St.when(info.open_until) + '.' : '') +
       slotText((info.extras || {}).slot) + ' Ends ' + St.when(info.expires_at) + '.' + leftOpens;
-    steps = St.steps($('six'), $('bar'), [
-      { title: 'Link proved', text: 'This device showed it holds the link, without sending the link secret.' },
-      { title: 'PIN proved', text: 'A proof made from the PIN is sent. The PIN itself is not.' },
-      { title: 'Keeper part released', text: 'The keeper checks the sender’s rules, then hands over its part.' },
-      { title: 'File key rebuilt', text: 'From link secret + PIN + keeper part, on this device.' },
-      { title: 'Sealed parts fetched and opened', text: '', cells: true },
-      { title: 'Checked and put together', text: '' }]);
+    stepsFor();
     steps.set(0, 'done');
     $('ask').hidden = false;
     held = info.held; due = info.release_at;
@@ -114,6 +202,15 @@
     gate();
     if (info.collect) collect();
     if (joint && autoPin && !$('go').disabled) $('form').requestSubmit();
+  }
+  function stepsFor() {
+    steps = St.steps($('six'), $('bar'), [
+      { title: 'Link proved', text: 'This device showed it holds the link, without sending the link secret.' },
+      { title: 'PIN proved', text: 'A proof made from the PIN is sent. The PIN itself is not.' },
+      { title: 'Keeper part released', text: 'The keeper checks the sender’s rules, then hands over its part.' },
+      { title: 'File key rebuilt', text: 'From link secret + PIN + keeper part, on this device.' },
+      { title: 'Sealed parts fetched and opened', text: '', cells: true },
+      { title: 'Checked and put together', text: '' }]);
   }
 
   /* What still stands between this device and the content: a time, a check-in, approvals, a payment. */
@@ -367,16 +464,15 @@
     film.beat('rebuild', rel.wrap ? 'Your own PIN unwrapped your copy of the key' : 'The file key, rebuilt here');
     const out = []; let from0 = [];
     if (spread) film.beat('shards', null, { n: spread.n, at: 'machines' });
-    for (let n = 0; n < rel.parts; n++) {
-      steps.set(4, 'run', 'Part ' + (n + 1) + ' of ' + rel.parts + ': fetched sealed, opened here.', n / rel.parts);
-      const resp = await St.api('GET', '/files/' + id + '/parts/' + n, null, { 'X-Send-Token': rel.token });
-      const sealed = new Uint8Array(await resp.arrayBuffer());
-      if (n === 0) from0 = String(resp.headers.get('X-Send-From') || '').replace(/^machines:/, '').split(',').filter(Boolean).map(Number);
-      if (n === 0 && spread) film.beat('gather', 'Shards ' + from0.join(', ') + ' answered from the machines; the keeper rebuilt the sealed file from them', { which: from0 });
-      if (n === 0) film.sealed(isPic ? { tiles: F.noiseTiles(sealed.subarray(0, 432)) } : { chars: F.sealedChars(sealed) });
-      out.push(await C.openPart(key, id, n, rel.parts, sealed));
-      steps.set(4, 'run', null, (n + 1) / rel.parts);
-    }
+    const keep = rel.parts > 1 && meta.kind !== 'note' && !meta.view_only;   // a big file: kept here until complete, so it can be resumed
+    const relKept = { token: rel.token, last: rel.last, opens: rel.opens, max_opens: rel.max_opens, parts: rel.parts, reply_on: rel.reply_on };
+    if (keep) await dl.put({ id: id, key: key, meta: meta, parts: rel.parts, got: 0, token: rel.token, rel: relKept, until: Date.now() + (DL_HOURS * 3600 - 300) * 1000 }).catch(function () {});
+    await fetchParts({ key: key, parts: rel.parts, token: rel.token, keep: keep }, out, 0, function (sealed, resp) {
+      from0 = String(resp.headers.get('X-Send-From') || '').replace(/^machines:/, '').split(',').filter(Boolean).map(Number);
+      if (spread) film.beat('gather', 'Shards ' + from0.join(', ') + ' answered from the machines; the keeper rebuilt the sealed file from them', { which: from0 });
+      film.sealed(isPic ? { tiles: F.noiseTiles(sealed.subarray(0, 432)) } : { chars: F.sealedChars(sealed) });
+    });
+    if (keep) dl.del(id, rel.parts).catch(function () {});
     steps.set(4, 'done', rel.parts + (rel.parts === 1 ? ' part' : ' parts') + ' opened. Each seal matched, so nothing was changed on the way.');
     film.beat('fetch', rel.parts === 1 ? 'The sealed part, fetched' : rel.parts + ' sealed parts, fetched');
     steps.set(5, 'run');

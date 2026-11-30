@@ -4,6 +4,8 @@
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
 
+- Resumable uploads and downloads (`docs/SEND1_SEALED_FILE_SEND.md`): a lost connection pauses instead of failing. An upload goes on from the last part the keeper stored, also after the page was closed (a file over 200 MB is chosen again). A download goes on from the last part fetched, also after the page was closed, without using another opening, while its 2-hour download token lasts. A free upload now has 24 hours to finish instead of 1.
+- Company space (`docs/ACCT1_ACCOUNTS.md`): a company and its members see each other as tiles under "Company". Drag a file onto a person and it is sealed to their account: only they can open it, signed in, from their Received list, with no link or PIN to pass on. Every account gets a receiving key (ECDH P-256, private half sealed in the vault). The company admin sets rules for every member send (longest keep, screen only, only inside the company) and sees a log of names and times. A signed-in account's free daily allowance now counts per account, not per connection.
 - Plainer choices, no "approve a device" step: "Only a device you approve" is removed from the app and the home page (the keeper still honours it on older sends). "More than one device" is now "Any device". Succession texts say "open" instead of "claim". Use groups read "Seek: get things from others" and "Sell: get paid".
 - Accounts (ACCT-1, `docs/ACCT1_ACCOUNTS.md`), optional:
   - People choose an `@username`, a password and get a recovery code once.

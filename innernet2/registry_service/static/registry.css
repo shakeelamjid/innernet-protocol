@@ -694,3 +694,33 @@ details.senderkey.private .actions { margin-top: 10px; display: flex; gap: 8px; 
 .tile.on *, .use.on * { color: inherit; }
 .six li.done .six-n { background: transparent; color: #fff; border-color: #fff; }
 .top .logo-app { margin-left: -4px; color: var(--text); font-weight: 500; }
+
+/* The company space: people as tiles; drop a file on one. */
+.nav-n { display: inline-block; min-width: 18px; padding: 0 5px; margin-left: 4px; border: 1px solid #fff; font-size: .72rem; line-height: 16px; text-align: center; font-weight: 500; }
+.tm-bar { display: flex; gap: 8px; align-items: center; }
+.tm-bar .field { flex: 1; min-width: 0; }
+.tm-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-top: 12px; }
+.tm-tile { display: grid; gap: 2px; text-align: left; padding: 14px 12px; min-height: 78px; background: transparent; color: var(--text); border: 1px solid var(--border-2); cursor: pointer; font: inherit; }
+.tm-tile strong { font-weight: 500; overflow-wrap: anywhere; }
+.tm-tile span, .tm-tile em { font-size: .8rem; font-style: normal; overflow-wrap: anywhere; }
+.tm-tile em { color: var(--dim); }
+.tm-tile:hover, .tm-tile:focus-visible { border-color: var(--frame); }
+.tm-tile[aria-pressed=true] { border-color: #fff; box-shadow: inset 0 0 0 1px #fff; }
+.tm-tile.over { border-color: #fff; background: var(--surface-2); box-shadow: inset 0 0 0 2px #fff; }
+.tm-tile:disabled { opacity: .45; cursor: not-allowed; }
+.tm-card { margin-top: 14px; padding: 16px; border: 1px solid #fff; }
+.tm-card h3 { margin: 0 0 4px; font-weight: 500; }
+.tm-opts { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 10px 0; }
+.tm-opts .check { margin: 0; }
+.tm-list { list-style: none; padding: 0; margin: 0; }
+.tm-list li.dim { padding: 4px 0; }
+.tm-list li.tm-row { display: grid; gap: 2px; padding: 10px 0; border-top: 1px solid var(--border); }
+.tm-list li.tm-row:first-child { border-top: 0; }
+.tm-list li.new strong::before { content: ""; display: inline-block; width: 7px; height: 7px; background: #fff; margin-right: 8px; vertical-align: middle; }
+.tm-list .dim { font-size: .85rem; }
+.tm-rules { display: grid; gap: 10px; margin-bottom: 18px; }
+@media (max-width: 560px) { .tm-tiles { grid-template-columns: repeat(2, 1fr); } .tm-bar { flex-wrap: wrap; } .tm-bar .btn { width: 100%; } }
+
+/* A download that stopped: it goes on from the last part, without another opening. */
+.dl-pause { margin-top: 14px; padding: 14px 16px; border: 1px solid #fff; }
+.dl-pause p { margin: 0 0 10px; }

@@ -136,7 +136,7 @@
     await api('POST', '/recovery', { auth: pw.auth, rec_auth: rc.auth, rec_vault: await wrap(rc.wrap, vault, 'vault') });
     return code;
   }
-  async function logout() { await api('POST', '/logout').catch(function () {}); me = null; await forgetKey(); }
+  async function logout() { await api('POST', '/logout').catch(function () {}); me = null; recv = null; await forgetKey(); }
 
   /* Saved sends: each record sealed with the vault key, the send id bound in. */
   async function vaultKey() { return crypto.subtle.importKey('raw', vault, 'AES-GCM', false, ['encrypt', 'decrypt']); }
@@ -158,6 +158,58 @@
     return out;
   }
 
+  /* The receiving key (ECDH P-256). The public half is published with the account; the private half is kept sealed with
+     the vault key, so the keeper holds it and cannot use it. A drop is sealed to it: a fresh key pair for each envelope,
+     HKDF-SHA256 over the shared secret (salt: the fresh public key, info: the receiver's name), AES-256-GCM. */
+  let recv = null;
+  const ECDH = { name: 'ECDH', namedCurve: 'P-256' };
+  async function ensureRecv() {
+    if (!me || !vault || me.must_change) return null;
+    if (recv && recv.name === me.name) return recv.key;
+    const k = await vaultKey();
+    if (me.recv_pub && me.recv_priv) {
+      try {
+        const pk = await crypto.subtle.importKey('pkcs8', await unwrap(k, me.recv_priv, 'recv'), ECDH, false, ['deriveBits']);
+        recv = { name: me.name, key: pk }; return pk;
+      } catch (e) { /* sealed with an earlier vault key (a reset): make a new one */ }
+    }
+    const pair = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+    const pub = b64u(new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey)));
+    const priv = await wrap(k, new Uint8Array(await crypto.subtle.exportKey('pkcs8', pair.privateKey)), 'recv');
+    await api('POST', '/recv', { pub: pub, priv: priv });
+    me.recv_pub = pub; me.recv_priv = priv;
+    recv = { name: me.name, key: await crypto.subtle.importKey('pkcs8', await unwrap(k, priv, 'recv'), ECDH, false, ['deriveBits']) };
+    return recv.key;
+  }
+  async function dropKey(priv, pubRaw, salt, to) {
+    const other = await crypto.subtle.importKey('raw', pubRaw, ECDH, false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: other }, priv, 256);
+    const base = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: salt, info: enc.encode('INNERNET/DROP-1:' + to) }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+  }
+  async function sealTo(pubB64, to, obj) {
+    const eph = await crypto.subtle.generateKey(ECDH, true, ['deriveBits']);
+    const ephRaw = new Uint8Array(await crypto.subtle.exportKey('raw', eph.publicKey));
+    const key = await dropKey(eph.privateKey, unb64u(pubB64), ephRaw, to);
+    const iv = rand(12), ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv, additionalData: enc.encode('drop:' + to) }, key, enc.encode(JSON.stringify(obj))));
+    const out = new Uint8Array(65 + 12 + ct.length); out.set(ephRaw); out.set(iv, 65); out.set(ct, 77);
+    return b64u(out);
+  }
+  async function openDrop(env) {
+    const priv = await ensureRecv();
+    if (!priv) throw new Error('Sign in again on this device to open it.');
+    const raw = unb64u(env), ephRaw = raw.slice(0, 65);
+    const key = await dropKey(priv, ephRaw, ephRaw, me.name);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.slice(65, 77), additionalData: enc.encode('drop:' + me.name) }, key, raw.slice(77));
+    return JSON.parse(new TextDecoder().decode(pt));
+  }
+  async function fingerprint(pubB64) {               // 4 groups of 4: compare it in person when it matters
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', unb64u(pubB64)));
+    let bits = 0, n = 0, out = '';
+    h.slice(0, 10).forEach(function (x) { n = (n << 8) | x; bits += 8; while (bits >= 5) { out += ALPHA[(n >> (bits - 5)) & 31]; bits -= 5; } });
+    return out.match(/.{4}/g).join(' ');
+  }
+
   async function init() {
     try { me = (await api('GET', '/me')).me; } catch (e) { me = null; }
     const saved = await kv('readonly', function (s) { return s.get('vault'); }).catch(function () { return null; });
@@ -169,6 +221,7 @@
   window.InnernetAcct = {
     init: init, api: api, name: name, signup: signup, claim: claim, verify: verify, login: login, first: first, recover: recover,
     changePassword: changePassword, newRecovery: newRecovery, logout: logout, push: push, pull: pull, tempKeys: tempKeys, tempPassword: tempPassword,
+    ensureRecv: ensureRecv, sealTo: sealTo, openDrop: openDrop, fingerprint: fingerprint,
     me: function () { return me; }, unlocked: function () { return !!vault; }, setMe: function (m) { me = m; }, cleanCode: cleanCode
   };
 })();

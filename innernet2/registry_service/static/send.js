@@ -412,7 +412,7 @@
 
   function view(name) {
     document.querySelectorAll('[data-view]').forEach(function (v) { v.hidden = v.dataset.view !== name; });
-    ['new', 'sends', 'home', 'account'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === name); });
+    ['new', 'sends', 'home', 'account', 'team'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === name); });
     window.scrollTo(0, 0);
   }
   function route() {
@@ -420,6 +420,7 @@
     if (busy && h !== 'new') return;
     if (h === 'sends') { view('sends'); renderSent(); }
     else if (h === 'account') { view('account'); AUI.render(); }
+    else if (h === 'team') { if (window.InnernetTeam && $('nav-team').hidden === false) { view('team'); window.InnernetTeam.show(); } else { location.hash = 'account'; } }
     else if (h === 'signup' || h === 'signup-company') { view('account'); Promise.resolve(AUI.render()).then(function () { AUI.signup(h === 'signup-company'); }); }
     else if (h === 'new') { if (!using && !$('done').hidden) { /* the result of the last send stays on screen */ } view('new'); }
     else view('home');
@@ -611,16 +612,33 @@
     $('resume-go').disabled = true;
     try {
       if (info.state === 'unpaid') { $('resume').hidden = true; view('new'); $('form').hidden = true; await payment(p.id, info.pay); $('resume').hidden = false; }
-      if (p.decoy) await St.put('/files/' + p.id + '/decoy', p.decoy, { 'X-Send-Upload': p.upload, 'Content-Type': 'application/octet-stream' });
-      for (let n = 0; n < p.parts; n++) {
-        say2('Sealing and storing part ' + (n + 1) + ' of ' + p.parts + '…');
-        const plain = new Uint8Array(await p.blob.slice(n * C.PART, (n + 1) * C.PART).arrayBuffer());
-        await store(p.id, n, await C.sealPart(p.key, p.id, n, p.parts, plain), p.upload, function () {});
+      const blob = p.blob || await chooseAgain(p);
+      const from = info.state === 'uploading' ? (await act(p.id, 'status')).got || 0 : 0;
+      if (p.decoy && !from) await St.put('/files/' + p.id + '/decoy', p.decoy, { 'X-Send-Upload': p.upload, 'Content-Type': 'application/octet-stream' }).catch(function (e) { if (e.status !== 409) throw e; });
+      for (let n = from; n < p.parts; n++) {
+        say2('Sealing and storing part ' + (n + 1) + ' of ' + p.parts + (from ? ', going on from where it stopped' : '') + '…');
+        const plain = new Uint8Array(await blob.slice(n * C.PART, (n + 1) * C.PART).arrayBuffer());
+        try { await store(p.id, n, await C.sealPart(p.key, p.id, n, p.parts, plain), p.upload, function () {}); }
+        catch (e) { throw paused(e, p.name, n, p.parts); }
       }
       await pend.del(p.id);
       $('resume-go').hidden = true; $('form').hidden = false;
       say2('Sent. Its link, PIN and controls are below, under "Your sends".'); await renderSent(); view('sends');
-    } catch (e) { $('form').hidden = false; $('resume').hidden = false; $('resume-go').disabled = false; say2('Not finished yet: ' + e.message + ' You can try again; nothing is lost.', true); }
+    } catch (e) { $('form').hidden = false; $('resume').hidden = false; $('resume-go').disabled = false; say2(e.paused ? e.message : 'Not finished yet: ' + e.message + ' You can try again; nothing is lost.', true); }
+  }
+  /* A big file is not kept in the browser: the sender picks it again, and it must be the same file. */
+  function chooseAgain(p) {
+    return new Promise(function (ok, bad) {
+      const inp = document.createElement('input'); inp.type = 'file';
+      say('resume-msg', 'Choose "' + p.name + '" again (' + St.size(p.size) + '): it is too big to keep in the browser.');
+      inp.onchange = function () {
+        const f = inp.files[0];
+        if (!f) return bad(new Error('no file chosen'));
+        if (f.size !== p.size || (p.modified && f.lastModified !== p.modified)) return bad(new Error('that is not the same file: "' + p.name + '", ' + St.size(p.size) + ', unchanged since it was sent'));
+        ok(f);
+      };
+      inp.click();
+    });
   }
   async function checkPending() {
     const list = await pend.all().catch(function () { return []; });
@@ -630,13 +648,14 @@
       if (info.state === 'live' || info.state === 'spent') { await pend.del(p.id); continue; }
       if (info.state === 'dead') {
         $('resume').hidden = false; $('resume-go').hidden = true;
-        say('resume-msg', '"' + p.name + '" ended before it was paid and stored (' + (info.reason || 'not paid') + '). If you did pay for it, keep the transaction hash from your wallet and report it on the report page.', true);
+        say('resume-msg', info.reason === 'upload not finished' && !p.paid ? '"' + p.name + '" was not finished in time, so the keeper dropped it. Send it again.'
+          : '"' + p.name + '" ended before it was paid and stored (' + (info.reason || 'not paid') + '). If you did pay for it, keep the transaction hash from your wallet and report it on the report page.', true);
         await pend.del(p.id); continue;
       }
       $('resume').hidden = false; $('resume-go').hidden = false;
       $('resume-text').textContent = info.state === 'unpaid' ? '"' + p.name + '" is waiting for its payment of ' + St.usdc(info.pay.amount) + ' USDC. If you already paid, continue: the payment is found on the chain.'
-        : '"' + p.name + '" is paid but not stored yet.';
-      $('resume-go').textContent = info.state === 'unpaid' ? 'Continue' : 'Finish sending';
+        : '"' + p.name + '" stopped while uploading: ' + (info.got || 0) + ' of ' + p.parts + (p.parts === 1 ? ' part' : ' parts') + ' stored (' + Math.round(100 * (info.got || 0) / p.parts) + '%).' + (p.blob ? '' : ' You will choose the file again.');
+      $('resume-go').textContent = info.state === 'unpaid' ? 'Continue' : 'Resume upload';
       $('resume-go').onclick = function () { resume(p, info); };
       break;
     }
@@ -696,11 +715,17 @@
     });
   }
 
+  const KEEP_BLOB = 200 * 1024 * 1024;       // up to this size the content is kept in this browser for a resume
+  function paused(e, name, n, parts) {      // a lost connection pauses the upload; anything else is an error
+    if (e.status && e.status < 500 && e.status !== 408 && e.status !== 429) return e;
+    const x = new Error('The connection dropped while storing "' + name + '" (part ' + (n + 1) + ' of ' + parts + '). Nothing is lost: press Resume above when you are back online.');
+    x.paused = true; return x;
+  }
   async function store(id, n, sealed, upload, onProgress) {
     for (let tries = 0; ; tries++) {
       try { return await St.put('/files/' + id + '/parts/' + n, sealed, { 'X-Send-Upload': upload, 'Content-Type': 'application/octet-stream' }, onProgress); }
       catch (e) {
-        if (e.status === 409 && e.message.indexOf('part ' + (n + 1) + ' is next') >= 0) return;     // it did arrive
+        if (e.status === 409 && /part \d+ is next/.test(e.message) && Number(e.message.match(/part (\d+) is next/)[1]) > n) return;     // it did arrive
         if (tries >= 4 || (e.status && e.status !== 409 && e.status < 500)) throw e;
         await new Promise(function (ok) { setTimeout(ok, 2000); });
       }
@@ -851,9 +876,11 @@
     codes[id] = rec.code; await savePack(rec);
     film.beat('rules', filmRules.length === 1 ? 'Your rule' : 'Your ' + filmRules.length + ' rules');
     film.beat('deposit', 'The keeper gets one key piece and these rules');
+    // Kept in this browser until every part is stored, so a closed page or a lost connection loses nothing: Resume goes on
+    // from the last stored part. A big file is not copied here; it is chosen again to resume.
+    await pend.put({ id: id, name: c.name, blob: c.size <= KEEP_BLOB ? c.blob : null, size: c.size, modified: c.blob.lastModified || 0, parts: parts,
+      key: contentKey, decoy: decoy, upload: made.upload, at: Date.now() }).catch(function () {});
     if (made.pay) {
-      // Kept in this browser until every part is stored, so a closed page or a lost connection never loses a paid send.
-      await pend.put({ id: id, name: c.name, blob: c.blob, size: c.size, parts: parts, key: contentKey, decoy: decoy, upload: made.upload, at: Date.now() }).catch(function () {});
       steps.set(2, 'run', 'Deposited. Waiting for your payment of ' + St.usdc(made.pay.amount) + ' USDC before anything is uploaded…', 0.6);
       await payment(id, made.pay);
     }
@@ -876,7 +903,8 @@
       else if (n + 1 === parts) film.beat('seal', tiles ? 'Sealed: the real sealed bytes, drawn as pixels' : 'Sealed: these are the real sealed bytes');
       steps.set(4, n + 1 === parts ? 'done' : 'run', n + 1 === parts ? (parts === 1 ? 'The part is' : 'All ' + parts + ' parts are') + ' sealed with AES-256-GCM, numbered so none can be swapped, dropped or cut.' : null, (n + 1) / parts);
       steps.set(5, 'run', 'Storing part ' + (n + 1) + ' of ' + parts + ' with the keeper…', n / parts);
-      await store(id, n, sealed, made.upload, function (f) { steps.set(5, 'run', null, (n + f) / parts); });
+      try { await store(id, n, sealed, made.upload, function (f) { steps.set(5, 'run', null, (n + f) / parts); }); }
+      catch (e) { throw paused(e, c.name, n, parts); }
       if (parts > 1) film.beat('progress', null, { text: (n + 1) + ' of ' + parts + ' parts stored' });
     }
     steps.set(5, 'done', 'Stored. The keeper holds sealed bytes and cannot read them.');
@@ -1253,9 +1281,10 @@
     }
     lim = await (await St.api('GET', '/limits')).json();
     $('ac-pay').addEventListener('change', requote); $('ac-show').addEventListener('change', function () { $('ac-show').dataset.touched = '1'; });
-    AUI.start({ onIn: function () { acctBox(); return sync(); }, onOut: function () { acctBox(); return dropAccountRecords(); }, onChange: function () { acctBox(); } });
+    const T = window.InnernetTeam; if (T) T.start();
+    AUI.start({ onIn: function () { acctBox(); if (T) T.nav(); return sync(); }, onOut: function () { acctBox(); if (T) T.nav(); return dropAccountRecords(); }, onChange: function () { acctBox(); if (T) T.nav(); } });
     await A.init().catch(function () { return null; });
-    AUI.setNav();
+    AUI.setNav(); if (T) T.nav();
     if (signedIn()) sync().catch(function () {});
     if (!lim.on) { $('off').textContent = 'Sending is switched off on this registry for now.'; $('off').hidden = false; $('form').hidden = true; }
     termDays = lim.free_keep / 86400;
@@ -1374,7 +1403,7 @@
       if (quoted.error) return say('msg', quoted.error, true);
       busy = true; $('go').disabled = true;
       send(c, allOpts()).then(function (r) { say('msg', ''); showDone(r); })
-        .catch(function (e) { $('work').hidden = true; if (quickOn) { $('quick').hidden = false; say('q-msg', 'Not sent: ' + e.message, true); } else { $('form').hidden = false; say('msg', 'Not sent: ' + e.message, true); } })
+        .catch(function (e) { $('work').hidden = true; const t = (e.paused ? 'Paused. ' : 'Not sent: ') + e.message; if (e.paused) checkPending(); if (quickOn) { $('quick').hidden = false; say('q-msg', t, true); } else { $('form').hidden = false; say('msg', t, true); } })
         .finally(function () { busy = false; $('go').disabled = false; renderSent(); tally(); });
     });
     pick(null);
@@ -1460,6 +1489,7 @@
     renderSent();
     tally();
     checkPending();
+    window.addEventListener('online', function () { if ($('resume').hidden === false && !$('resume-go').disabled) say('resume-msg', 'Back online. Press Resume upload.'); });
   }
   start().catch(function (e) { $('off').textContent = 'This page could not start: ' + e.message; $('off').hidden = false; });
 })();

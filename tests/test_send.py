@@ -440,3 +440,27 @@ def test_key_holders_open_together_from_their_own_places_within_one_window(app):
     assert call2(holders[0], "/key", seat=1, ct=send.b64u(cts[0])).json()["added"] == [1]
     a.state.send_store.x("UPDATE send_room_seen SET seen_at=seen_at-? WHERE file=? AND device=?", (send.ROOM_SEEN + 5, fid2, holders[0].pub))
     assert call2(holders[1]).json()["added"] == []
+
+
+def test_an_upload_resumes_from_the_last_stored_part(app):
+    """A part sent again is accepted without being written twice; a cut-short write is overwritten; status says where to go on."""
+    client, a, tmp = app
+    owner = Device()
+    fid = os.urandom(16).hex()
+    plain = 2 * send.PART + 50
+    body = {"id": fid, "size": plain + 3 * send.TAG, "parts": 3, "keep": 86400, "max_opens": 1, "forward": False, "fade": False,
+            "auth_hash": hashlib.sha256(b"A" * 32).hexdigest(), "pin_tag": "aa" * 32, "owner_pub": owner.pub,
+            "keeper_share": send.b64u(b"S" * 32), "preview": send.b64u(b"pv"), "meta": send.b64u(b"meta")}
+    r = client.post(API + "/files", json=body, headers=H).json()
+    sealed = os.urandom(body["size"])
+    chunk = lambda n: sealed[n * (send.PART + send.TAG):(n + 1) * (send.PART + send.TAG)]
+    put = lambda n, data: client.put(API + f"/files/{fid}/parts/{n}", content=data, headers={**H, "X-Send-Upload": r["upload"]})
+    assert put(0, chunk(0)).json() == {"got": 1, "live": False}
+    with open(tmp / "send" / f"{fid}.bin", "ab") as f:                      # a write cut short by a dropped connection
+        f.write(chunk(1)[:1000])
+    st = client.post(API + f"/files/{fid}/status", json=owner.sign("status", fid), headers=H).json()
+    assert st["state"] == "uploading" and st["got"] == 1 and st["parts"] == 3
+    assert put(0, chunk(0)).json() == {"got": 1, "live": False}               # sent again on resume: nothing changes
+    assert put(2, chunk(2)).status_code == 409                                # still in order
+    assert put(1, chunk(1)).json()["got"] == 2 and put(2, chunk(2)).json() == {"got": 3, "live": True}
+    assert (tmp / "send" / f"{fid}.bin").read_bytes() == sealed

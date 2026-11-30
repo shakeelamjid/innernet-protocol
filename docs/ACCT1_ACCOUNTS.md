@@ -47,6 +47,18 @@ Per member, all optional:
 
 A member's paid sends are charged to the company. The keeper checks the limits before it charges.
 
+## Company space
+
+A company and its members share a page in Send: their people as tiles. A file dropped on a person is sent only to them.
+
+- **Receiving key.** Every account gets an ECDH P-256 key pair, made in the browser at first sign-in. The public half is stored with the name. The private half is sealed with the vault key (AES-GCM, AAD `recv`), so the keeper holds it and cannot use it. After a member's password is reset by the company, the vault is new, so a new key pair is made, and drops sealed to the old key can no longer be opened.
+- **A drop.** The sender's browser makes an ordinary send (one person: link and PIN, opens once by default; several people: one sealed copy and a PIN for each). It then seals the link and PIN, with the file name and size, to each receiver's key: a fresh key pair per envelope, ECDH, HKDF-SHA256 (salt: the fresh public key; info: `INNERNET/DROP-1:<receiver name>`), AES-256-GCM (AAD `drop:<receiver name>`). The keeper stores the envelope and cannot open it. The receiver's Received list opens it with their private key; the PIN is filled in.
+- **Who can send to whom.** Only people of the same proven company: the company account and its active members. A member who has not signed in yet has no key and cannot receive.
+- **Price and limits.** A drop is a send: priced as any other, paid from the company balance, counted against the member's monthly limits.
+- **Rules**, set by the company, for every send its members make: the longest keep (1, 3, 7, 30, 90 or 365 days), screen only, and sends only inside the company. The keeper refuses a member's send that breaks one. "Only inside the company" stops the app from making links for outsiders; it cannot stop a member showing a screen.
+- **Log.** The company sees who sent to whom and when it was opened: names, sizes and times, never contents.
+- **Key check.** A person can compare a key's fingerprint (`fingerprint()` in `acct.js`: the first 10 bytes of SHA-256 of the public key, in Crockford base 32) in person. The keeper serves the keys; a keeper that swapped one could read what is sealed to it, which this check catches.
+
 ## API (`/registry/send/acct/api`)
 
 | Group | Routes |
@@ -56,6 +68,7 @@ A member's paid sends are charged to the company. The keeper checks the limits b
 | Saved items | `GET /items`, `POST /items`, `DELETE /items/{id}` |
 | Balance | `GET /balance`, `POST /topup`, `POST /topup/check`, `POST /refund` |
 | Sends | `GET /sends`, `POST /sends/{id}/end`, `POST /sends/{id}/renew`, `POST /sends/{id}/auto` |
+| Company space | `POST /recv`, `GET /people`, `POST /drops`, `GET /drops`, `POST /drops/{id}/opened`, `POST /drops/{id}/hide`, `POST /company/rules`, `GET /company/log` |
 
 Every POST needs the header `X-Innernet: 1` and a same-origin `Origin`.
 

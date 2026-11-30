@@ -252,3 +252,71 @@ def test_a_member_spends_the_company_balance_within_its_limits(env):
     boss.post(A + "/company/members/sales/limits", json={"gb_month": "0.0000001"}, headers=H)
     free = {**body, "id": os.urandom(16).hex(), "keep": 86400, "max_opens": 1, "from_balance": False}
     assert m.post(API + "/files", json=free, headers=H).status_code == 402
+
+
+def test_a_company_space_drops_sealed_sends_to_its_people_under_the_company_rules(env):
+    """People, receiving keys, drops to a Received list, the admin's rules and log. The keeper holds envelopes it cannot open."""
+    app, chain, records = env
+    boss = client(app)
+    claim = boss.post(A + "/company/claim", json={"name": "lab.test", "display": "City Lab", **keys()}, headers=H).json()
+    records["_innernet.lab.test"] = [claim["record"]["value"]]
+    boss.post(A + "/company/verify", json={"claim": claim["claim"]}, headers=H)
+    people = {}
+    for local in ("ali", "sara", "new"):
+        t = keys()
+        boss.post(A + "/company/members", json={"local": local, "display": local.title(), "salt": t["salt"], "auth": t["auth"]}, headers=H)
+        c = client(app)
+        c.post(A + "/login", json={"name": f"{local}@lab.test", "auth": t["auth"]}, headers=H)
+        if local != "new":
+            c.post(A + "/first", json=keys(), headers=H)
+        people[local] = c
+    ali, sara = people["ali"], people["sara"]
+    pub = Device().pub
+    assert ali.post(A + "/recv", json={"pub": "short", "priv": send.b64u(b"x")}, headers=H).status_code == 422
+    assert ali.post(A + "/recv", json={"pub": pub, "priv": send.b64u(os.urandom(150))}, headers=H).status_code == 200
+    assert ali.get(A + "/me").json()["me"]["recv_pub"] == pub
+    sara.post(A + "/recv", json={"pub": Device().pub, "priv": send.b64u(os.urandom(150))}, headers=H)
+    seen = {p["name"]: p for p in sara.get(A + "/people").json()["people"]}
+    assert set(seen) == {"lab.test", "ali@lab.test", "new@lab.test"} and seen["ali@lab.test"]["pub"] == pub and seen["ali@lab.test"]["ready"]
+    assert not seen["new@lab.test"]["ready"]                                              # has not signed in: nothing to seal to
+    outsider = client(app)
+    sign_up(outsider, "stranger")
+    assert outsider.get(A + "/people").status_code == 403                                  # a person has no company space
+    # Sara sends one small file to Ali: a normal send made with her account, then the envelope for Ali.
+    owner = Device()
+    fid, _ = make(sara, owner, plain=100, team=True)
+    env_ = send.b64u(os.urandom(300))
+    assert sara.post(A + "/drops", json={"file": fid, "to": [{"name": "new@lab.test", "envelope": env_}]}, headers=H).status_code == 409
+    assert sara.post(A + "/drops", json={"file": fid, "to": [{"name": "stranger", "envelope": env_}]}, headers=H).status_code == 404
+    assert ali.post(A + "/drops", json={"file": fid, "to": [{"name": "sara@lab.test", "envelope": env_}]}, headers=H).status_code == 404   # not Ali's send
+    made = sara.post(A + "/drops", json={"file": fid, "to": [{"name": "ali@lab.test", "envelope": env_}]}, headers=H)
+    assert made.status_code == 200, made.text
+    box = ali.get(A + "/drops").json()
+    assert box["new"] == 1 and box["received"][0]["envelope"] == env_ and box["received"][0]["who"] == "sara@lab.test" and box["received"][0]["state"] == "live"
+    did = box["received"][0]["id"]
+    assert sara.get(A + "/drops").json()["sent"][0]["opened"] == 0
+    assert outsider.post(A + f"/drops/{did}/opened", headers=H).status_code == 404
+    ali.post(A + f"/drops/{did}/opened", headers=H)
+    assert ali.get(A + "/drops").json()["new"] == 0 and sara.get(A + "/drops").json()["sent"][0]["opened"] > 0
+    log = boss.get(A + "/company/log").json()["log"]
+    assert [(x["sender"], x["receiver"]) for x in log] == [("sara@lab.test", "ali@lab.test")] and "envelope" not in log[0]
+    assert ali.get(A + "/company/log").status_code == 403
+    ali.post(A + f"/drops/{did}/hide", headers=H)
+    assert ali.get(A + "/drops").json()["received"] == [] and sara.get(A + "/drops").json()["sent"]
+    # The admin's rules hold for every member send.
+    assert boss.post(A + "/company/rules", json={"keep_days_max": 5}, headers=H).status_code == 422
+    r = boss.post(A + "/company/rules", json={"keep_days_max": 7, "view_only": True, "outside": False}, headers=H).json()["rules"]
+    assert r == {"keep_days_max": 7, "view_only": True, "outside": False} and ali.get(A + "/people").json()["rules"] == r
+    long = ali.post(API + "/files", json=_body(Device(), keep=30 * 86400, team=True, extras={"view_only": 1}), headers=H)
+    assert long.status_code == 422 and "7 days" in long.text
+    assert ali.post(API + "/files", json=_body(Device(), team=True), headers=H).status_code == 422                       # screen only is asked for
+    assert ali.post(API + "/files", json=_body(Device(), extras={"view_only": 1}), headers=H).status_code == 403         # outside the company
+    ok = ali.post(API + "/files", json=_body(Device(), team=True, extras={"view_only": 1}, from_balance=True), headers=H)
+    assert ok.status_code in (200, 402), ok.text                                                                       # allowed; the price is another matter
+
+
+def _body(owner, **over):
+    b = {"id": os.urandom(16).hex(), "size": 100 + send.TAG, "parts": 1, "keep": 86400, "max_opens": 1, "auth_hash": "ab" * 32, "pin_tag": "aa" * 32,
+         "owner_pub": owner.pub, "keeper_share": send.b64u(b"S" * 32), "preview": send.b64u(b"p"), "meta": send.b64u(b"m")}
+    b.update(over)
+    return b

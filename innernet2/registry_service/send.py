@@ -54,7 +54,7 @@ PART = 4 << 20                 # plaintext bytes per part
 TAG = 16                       # AES-GCM tag added to each part
 SMALL = 4096                   # sealed preview / meta blobs
 PIN_TRIES = 5
-UPLOAD_WINDOW = 3600           # an upload that is not finished in this time is dropped
+UPLOAD_WINDOW = 24 * 3600      # a free upload not finished in this time is dropped (it can be resumed until then)
 PAID_UPLOAD = 3 * 86400         # a paid send has this long: the sender can come back and finish it
 DOWNLOAD_WINDOW = 2 * 3600     # how long one release may fetch the sealed bytes
 FRESH = 300                    # signed requests must be this recent (seconds)
@@ -728,7 +728,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 raise HTTPException(422, "1 to 20 named recipients")
             lines.append((f"{n} named recipients, each with their own PIN", n * Pm["recipient"]))
             if d.get("succession"):
-                lines.append(("Passes on if it is not claimed in time", Pm["succession"]))
+                lines.append(("Passes on if it is not opened in time", Pm["succession"]))
             if strict:
                 if not isinstance(rc, list):
                     raise HTTPException(422, "recipients must be a list")
@@ -1226,7 +1226,10 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         who = acc.session(request) if acc else None          # a signed-in account, when the page sent its cookie
         from_balance = bool(who and d.get("from_balance") and o["total"])
         if who:
+            acc.send_rules(who, keep, x["extras"], outside=not d.get("team"))
             acc.quota_check(who, "send", o["total"] if from_balance else 0, plain)
+            if free_key:                                     # signed in: the free allowance is the account's, not the connection's
+                free_key = (f"acct:{free_key[0].split(':')[1]}:{who['id']}", free_key[1])
             if from_balance:
                 pays = acc.payer_of(who)
                 if acc.balance(pays["id"]) < o["total"]:
@@ -1324,14 +1327,18 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(409, "this file is not being uploaded")
         if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["upload_hash"]):
             raise HTTPException(403, "wrong upload token")
+        if n < r["got"]:                                    # already stored: a resumed upload sending it again
+            return {"got": r["got"], "live": False}
         if n != r["got"]:
             raise HTTPException(409, f"part {r['got']} is next")
         want = PART + TAG if n < r["parts"] - 1 else r["size"] - (r["parts"] - 1) * (PART + TAG)
         data = await request.body()
         if len(data) != want:
             raise HTTPException(422, f"part {n} must be {want} bytes")
-        with open(path(fid), "ab") as f:
+        with open(path(fid), "r+b" if os.path.exists(path(fid)) else "wb") as f:
+            f.seek(n * (PART + TAG))                        # after a write cut short, the next try overwrites what was left
             f.write(data)
+            f.truncate()
         got = n + 1
         done = got == r["parts"]
         store.x("UPDATE send_files SET got=?, state=?, upload_hash=? WHERE id=?",
