@@ -2337,6 +2337,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     acc = accounts_mod.register(app, store=store, settings=settings, P=P, guard=guard, client_ip=client_ip, limiter=limiter,
                                 money=SimpleNamespace(payto=lambda: payto, unique=unique, pay_info=pay_info, find_payment=find_payment))
     acc_api = P + "/acct/api"
+    app.state.accounts = acc
 
     def mine(request: Request, fid: str) -> tuple[dict, dict]:
         """A send of the signed-in account, or of a member of the signed-in company."""

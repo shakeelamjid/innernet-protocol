@@ -629,7 +629,7 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
             raise HTTPException(503, "could not reach the chain; try again") from None
         split = None if value == 0 else "0x" + f"{value:040x}"
         return {"factory": factory, "split": split, "ready": True,
-                "create_url": f"{settings.origin}{P}/payout#receiver={receiver}"}
+                "create_url": f"{settings.origin}{P}/payout?network={network}#receiver={receiver}"}
 
     @app.post(P + "/v1/connect")
     async def connect_machine(request: Request):
@@ -930,6 +930,188 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
     from . import send
     send.register(app, store=store, settings=settings, P=P, guard=guard, client_ip=client_ip, limiter=limiter, page=page, rpc=rpc,
                   signer=registry_key)
+
+    # ---- machines of an INNERNET account: one-click link and unlink from the app ------------------
+    accts = app.state.accounts
+    LINK_TTL = 15 * 60
+
+    def machine_says(record: dict) -> tuple[str, dict]:
+        """A fresh record signed by the machine's own key, used once."""
+        try:
+            pid, detected = verify_connect(record)
+        except BulkError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        now = int(time.time())
+        store.x("DELETE FROM machine_nonces WHERE seen_at<?", (now - 900,))
+        if store.one("SELECT 1 FROM machine_nonces WHERE nonce=?", (record["payload"]["nonce"],)):
+            raise HTTPException(409, "this signed request was already used")
+        store.x("INSERT INTO machine_nonces(nonce, seen_at) VALUES (?,?)", (record["payload"]["nonce"], now))
+        return pid.hex(), detected
+
+    def link_state(pid: str) -> dict:
+        aid = own.acct_of(owner_of(pid))
+        a = accts.acct_row(aid) if aid is not None else None
+        lab = accts.label(aid) if a else None
+        row = store.one("SELECT linked_at FROM machine_owner WHERE provider=?", (pid,))
+        return {"machine": pid, "linked": bool(a), "account": lab["name"] if lab else None,
+                "display": a["display"] if a else None, "linked_at": row["linked_at"] if (a and row) else None,
+                "old_group": owner_of(pid) != pid and aid is None}
+
+    @app.post(P + "/v1/machines/state")
+    async def machine_link_state(request: Request):
+        """The app asks: is this machine linked to an account, and to which."""
+        limiter.check("mlink", client_ip(request), 120, 3600)
+        pid, _ = machine_says(await body_json(request))
+        return link_state(pid)
+
+    @app.post(P + "/v1/machines/link")
+    async def machine_link_ask(request: Request):
+        """The machine asks to join an account. The person confirms in the app window, signed in."""
+        ip = client_ip(request)
+        limiter.check("mlink", ip, 120, 3600)
+        pid, detected = machine_says(await body_json(request))
+        code, poll, now = new_claim_code(), secrets.token_urlsafe(24), int(time.time())
+        store.x("UPDATE machine_links SET status='superseded' WHERE provider=? AND status='waiting'", (pid,))
+        store.x("INSERT INTO machine_links(code_hash, poll_hash, provider, detected, created_at, expires_at) VALUES (?,?,?,?,?,?)",
+                (token_hash(code), token_hash(poll), pid, json.dumps(detected), now, now + LINK_TTL))
+        store.audit(pid, "link-asked", "from the app", ip)
+        return {"code": code, "poll": poll, "expires_at": now + LINK_TTL,
+                "url": f"{settings.origin}{P}/send#machine={code}", **link_state(pid)}
+
+    @app.get(P + "/v1/machines/link/status")
+    def machine_link_poll(request: Request):
+        limiter.check("mpoll", client_ip(request), 1200, 3600)
+        row = store.one("SELECT * FROM machine_links WHERE poll_hash=?", (token_hash(request.headers.get("x-poll-token", "")),))
+        if row is None:
+            raise HTTPException(404, "unknown link request")
+        status = row["status"]
+        if status == "waiting" and row["expires_at"] <= int(time.time()):
+            status = "expired"
+        return {"status": status, **link_state(row["provider"])}
+
+    @app.post(P + "/v1/machines/unlink")
+    async def machine_unlink_self(request: Request):
+        """From the app on the machine: leave the account. The machine keeps running."""
+        ip = client_ip(request)
+        limiter.check("mlink", ip, 120, 3600)
+        pid, _ = machine_says(await body_json(request))
+        aid = own.acct_of(owner_of(pid))
+        if aid is None:
+            return link_state(pid)
+        own.unlink(store, pid)
+        store.audit(pid, "machine-unlinked", "left its account, from the machine", ip)
+        return link_state(pid)
+
+    def live_link(code: str) -> dict:
+        row = store.one("SELECT * FROM machine_links WHERE code_hash=?", (token_hash(norm_code(code)),))
+        if row is None or row["status"] != "waiting" or row["expires_at"] <= int(time.time()):
+            raise HTTPException(404, "This link request has expired or was already used. Press Link again in the app.")
+        return dict(row)
+
+    def machine_card(pid: str, detected: dict | None = None) -> dict:
+        p = store.provider(pid)
+        e = p["entry"] if p else {}
+        d = detected or {}
+        return {"machine": pid, "name": e.get("name") or d.get("name") or pid[:12], "os": d.get("os"), "region": e.get("region"),
+                "state": p["state"] if p else "setup"}
+
+    @app.get(P + "/acct/api/machines/link")
+    def acct_link_view(request: Request, code: str = ""):
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        row = live_link(code)
+        m, before = row["provider"], owner_of(row["provider"])
+        cur = link_state(m)
+        return {**machine_card(m, json.loads(row["detected"])), "to": accts.label(a["id"])["name"],
+                "already": own.acct_of(before) == a["id"], "from_account": cur["account"], "old_group": cur["old_group"]}
+
+    @app.post(P + "/acct/api/machines/link")
+    async def acct_link(request: Request):
+        """Signed in to the account: link the machine that asked."""
+        guard(request)
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        ip = client_ip(request)
+        limiter.check("claim", ip, 30, 600)
+        data = await body_json(request)
+        row = live_link(str(data.get("code", "")))
+        m, owner = row["provider"], own.acct_owner(a["id"])
+        before = owner_of(m)
+        with store.tx() as db:
+            cur = db.execute("UPDATE machine_links SET status='linked', acct=? WHERE code_hash=? AND status='waiting'",
+                             (a["id"], row["code_hash"]))
+            if cur.rowcount != 1:
+                raise HTTPException(409, "This link request was already used.")
+        # Only this machine moves: its signature proves the machine, not the rest of an old passkey group.
+        own.link(store, m, owner, follow=False)
+        moved = [m]
+        for x in moved:
+            store.audit(x, "machine-linked", f"joined {accts.label(a['id'])['name']}", ip)
+        return {"ok": True, "linked": moved}
+
+    @app.get(P + "/acct/api/machines")
+    def acct_machines(request: Request):
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        out = account_machines(own.acct_owner(a["id"]), int(time.time()))
+        for x in out:
+            r = store.one("SELECT linked_at FROM machine_owner WHERE provider=?", (x["id"],))
+            x["linked_at"] = r["linked_at"] if r else None
+            if not x.get("name"):
+                ask = store.one("SELECT detected FROM machine_links WHERE provider=? ORDER BY created_at DESC LIMIT 1", (x["id"],))
+                x["name"] = (json.loads(ask["detected"]).get("name") if ask else None) or x["id"][:12]
+        return {"account": accts.label(a["id"])["name"], "machines": out}
+
+    @app.post(P + "/acct/api/machines/{pid}/intent")
+    async def acct_intent(pid: str, request: Request):
+        """Pause, resume, leave or come back, for a machine of the signed-in account."""
+        guard(request)
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        if owner_of(pid) != own.acct_owner(a["id"]):
+            raise HTTPException(404, "not a machine of this account")
+        action = str((await body_json(request)).get("action", ""))
+        if action not in reg.INTENTS:
+            raise HTTPException(400, "unknown action")
+        if store.provider(pid) is None:
+            raise HTTPException(409, "this machine is not set up yet")
+        try:
+            return presence.apply_intent(store, pid, action, via="account", ip=client_ip(request))
+        except BulkError as exc:
+            raise HTTPException(409, str(exc))
+
+    @app.post(P + "/api/me/move-to-account")
+    def move_to_account(request: Request):
+        """Signed in with an old passkey and with an INNERNET account in the same browser: every machine of the
+        passkey group moves into the account. The passkey proves the group; the account becomes its owner."""
+        guard(request)
+        s = need_session(request)
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in to your INNERNET account first")
+        owner, target = s["provider"], own.acct_owner(a["id"])
+        moved = own.machines_of(store, owner)
+        for m in moved:
+            own.link(store, m, target, follow=False)
+            store.audit(m, "machine-linked", f"moved from a passkey group into {accts.label(a['id'])['name']}", client_ip(request))
+        store.x("UPDATE sessions SET revoked=1 WHERE provider=?", (owner,))
+        return {"ok": True, "moved": moved, "account": accts.label(a["id"])["name"]}
+
+    @app.post(P + "/acct/api/machines/{pid}/unlink")
+    async def acct_unlink(pid: str, request: Request):
+        guard(request)
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        if owner_of(pid) != own.acct_owner(a["id"]):
+            raise HTTPException(404, "not a machine of this account")
+        own.unlink(store, pid)
+        store.audit(pid, "machine-unlinked", f"removed by {accts.label(a['id'])['name']}", client_ip(request))
+        return {"ok": True}
 
     @app.post(P + "/api/enroll/options")
     async def enroll_options(request: Request):

@@ -17,38 +17,46 @@
 
   <div class="upd" id="upd" hidden role="status"><span id="upd-text"></span><button class="btn main" type="button" id="upd-go">Update now</button></div>
   <main>
-    <!-- not set up yet -->
+    <!-- the account this machine belongs to: on every screen but a running job -->
+    <div class="acct" id="acct" hidden>
+      <div><span class="label">Account</span><strong id="ac-h">…</strong><em id="ac-sub"></em></div>
+      <div class="row">
+        <button class="btn main" type="button" id="ac-link">Sign in</button>
+        <button class="btn" type="button" id="ac-reopen" hidden>Open the sign-in page again</button>
+        <button class="btn" type="button" id="ac-cancel" hidden>Cancel</button>
+        <button class="btn" type="button" id="ac-unlink" hidden>Remove from account</button>
+      </div>
+      <p class="msg" id="ac-msg" role="status"></p>
+    </div>
+
+    <!-- not set up yet, or changing what is shared -->
     <section id="v-start" hidden>
-      <h1>Connect this machine</h1>
-      <p class="lede">Share spare storage and bandwidth with the INNERNET network and get paid in USDC on Base. Your machine key stays on this computer.</p>
-      <ul class="need">
-        <li><strong>A passkey</strong><span>On this computer or your phone. You make it on the website in a few seconds.</span></li>
-        <li><strong>A wallet address</strong><span>Where your earnings go: Trust Wallet, MetaMask, Rabby or Coinbase Wallet.</span></li>
-        <li><strong>About five minutes</strong><span>This window does the work on this machine; you choose on the website.</span></li>
-      </ul>
-      <button class="btn main" type="button" id="go-connect">Connect this machine</button>
+      <h1 id="st-h">Set up this machine</h1>
+      <p class="lede" id="st-lede">Share spare storage and bandwidth with INNERNET and get paid in USDC on Base. The machine's key stays on this computer.</p>
+      <form id="setup" class="form" novalidate>
+        <fieldset id="setup-fields">
+          <label class="f"><span>Name</span><input id="f-name" autocomplete="off" spellcheck="false" maxlength="64"><em>How this machine shows in your account.</em></label>
+          <div class="two">
+            <label class="f"><span>Storage to share (GB)</span><input id="f-storage" type="number" min="0" step="1" inputmode="numeric"><em id="f-free"></em></label>
+            <label class="f"><span>Bandwidth a month (GB)</span><input id="f-relay" type="number" min="0" step="1" inputmode="numeric"><em>For relaying other people's traffic.</em></label>
+          </div>
+          <label class="f"><span>Your wallet on Base</span><input id="f-wallet" autocomplete="off" spellcheck="false" placeholder="0x…" maxlength="42"><em>Where your earnings go: copy the address from Trust Wallet, MetaMask, Coinbase Wallet or Rabby.</em></label>
+          <label class="check small"><input type="checkbox" id="f-test"> <span>Test network (Base Sepolia, no real money)</span></label>
+          <label class="check"><input type="checkbox" id="f-terms"> <span>I agree to the <a href="#" data-open="terms">provider terms</a>.</span></label>
+          <div class="row"><button class="btn main" type="submit" id="f-go">Set up this machine</button><button class="btn" type="button" id="f-back" hidden>Back</button></div>
+          <p class="msg" id="f-msg" role="status"></p>
+        </fieldset>
+      </form>
       <p class="small"><a href="#" data-open="help">What you earn and what you share</a></p>
     </section>
 
-    <!-- setup running -->
+    <!-- something running -->
     <section id="v-job" hidden>
-      <h1 id="job-h">Checking this machine…</h1>
-      <div class="code-box" id="code-box" hidden>
-        <span class="label">Your machine code</span>
-        <code id="code"></code>
-        <button class="btn" type="button" id="copy-code">Copy</button>
-      </div>
-      <p class="lede" id="job-lede">This takes a few seconds.</p>
-      <div class="row" id="claim-row" hidden>
-        <button class="btn main" type="button" id="open-claim">Open the website</button>
-        <span class="small">Enter the code there, sign in with your passkey, choose what to share, then press Apply.</span>
-      </div>
-      <div class="ask" id="reach" hidden>
-        <p><strong>People on the internet cannot reach this machine yet.</strong> Usually a home router blocks it. You can open the port on your router and test again, or connect out instead: through an INNERNET relay, which always works.</p>
-        <div class="row">
-          <button class="btn main" type="button" data-key="o">Connect out instead</button>
-          <button class="btn" type="button" data-key="r">Test again</button>
-        </div>
+      <h1 id="job-h">Setting up…</h1>
+      <p class="lede" id="job-lede">This takes a minute.</p>
+      <div class="ask" id="pay" hidden>
+        <p><strong>Approve your payout contract in your wallet.</strong> It is one transaction, made once for your wallet: clients pay this contract and it pays you. Scan the QR code with your phone wallet, or use a wallet in the browser.</p>
+        <div class="row"><button class="btn main" type="button" data-open="pay">Open the payout page</button><span class="small">This window carries on by itself once it is made.</span></div>
       </div>
       <details class="log" id="log-box"><summary>What this machine is doing</summary><pre id="log"></pre></details>
       <p class="msg" id="job-msg" role="status"></p>
@@ -67,18 +75,17 @@
       </div>
       <div class="row wrap">
         <button class="btn main" type="button" id="do-service" hidden>Run in the background</button>
-        <button class="btn" type="button" id="do-dashboard">Earnings and payments</button>
-        <button class="btn" type="button" data-open="setup">Change what you share</button>
+        <button class="btn" type="button" data-open="account">Your account</button>
+        <button class="btn" type="button" id="do-change">Change what you share</button>
         <button class="btn" type="button" id="do-pause">Pause new files</button>
         <button class="btn" type="button" id="do-update">Check for updates</button>
       </div>
       <p class="msg" id="home-msg" role="status"></p>
       <details class="more">
         <summary>More</summary>
-        <p class="small">Machine code <code id="m-code"></code> · provider <code id="m-id"></code></p>
+        <p class="small">Provider <code id="m-id"></code></p>
         <p class="small">Closing this window does not stop the machine: the background service keeps serving and starts with the computer.</p>
         <div class="row wrap">
-          <button class="btn" type="button" id="do-again">Set up again</button>
           <button class="btn" type="button" id="do-unservice">Stop running in the background</button>
         </div>
       </details>

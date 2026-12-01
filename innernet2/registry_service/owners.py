@@ -24,6 +24,11 @@ CREATE INDEX IF NOT EXISTS machine_owner_by_owner ON machine_owner(owner);
 CREATE TABLE IF NOT EXISTS key_backups (     -- encrypted with the owner's passphrase, the registry cannot open them
   provider TEXT PRIMARY KEY, blob TEXT NOT NULL, stored_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS machine_links (   -- a machine asking to join an INNERNET account, from the app
+  code_hash TEXT PRIMARY KEY, poll_hash TEXT NOT NULL UNIQUE, provider TEXT NOT NULL, detected TEXT NOT NULL,
+  created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'waiting', acct INTEGER
+);
+CREATE TABLE IF NOT EXISTS machine_nonces (nonce TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS tx_claims (
   network TEXT NOT NULL, tx TEXT NOT NULL, provider TEXT NOT NULL, claimed_at INTEGER NOT NULL,
   PRIMARY KEY (network, tx)
@@ -51,7 +56,25 @@ def machines_of(store: Store, owner: str) -> list[str]:
     return [m for m in own + linked if m in known or m in linked]
 
 
-def link(store: Store, machine: str, owner: str) -> None:
+ACCT = "acct:"
+
+
+def acct_owner(aid: int) -> str:
+    """The owner id of an INNERNET account (ACCT-1): its machines sit under it in machine_owner."""
+    return f"{ACCT}{int(aid)}"
+
+
+def acct_of(owner: str) -> int | None:
+    return int(owner[len(ACCT):]) if owner.startswith(ACCT) else None
+
+
+def unlink(store: Store, machine: str) -> None:
+    """The machine leaves its account and is its own owner again (its passkeys, if any, still work)."""
+    store.x("DELETE FROM machine_owner WHERE provider=?", (machine,))
+
+
+def link(store: Store, machine: str, owner: str, follow: bool = True) -> None:
+    """Put a machine under an owner. follow: machines that had joined this machine's own account come too."""
     if machine == owner:
         store.x("DELETE FROM machine_owner WHERE provider=?", (machine,))
         return
@@ -59,7 +82,8 @@ def link(store: Store, machine: str, owner: str) -> None:
             "ON CONFLICT(provider) DO UPDATE SET owner=excluded.owner, linked_at=excluded.linked_at",
             (machine, owner, int(time.time())))
     # Machines that had joined this machine's own account follow it.
-    store.x("UPDATE machine_owner SET owner=? WHERE owner=?", (owner, machine))
+    if follow:
+        store.x("UPDATE machine_owner SET owner=? WHERE owner=?", (owner, machine))
 
 
 def ask_check(store, pid: str, what: str) -> None:

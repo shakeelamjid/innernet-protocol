@@ -59,6 +59,31 @@ A company and its members share a page in Send: their people as tiles. A file dr
 - **Log.** The company sees who sent to whom and when it was opened: names, sizes and times, never contents.
 - **Key check.** A person can compare a key's fingerprint (`fingerprint()` in `acct.js`: the first 10 bytes of SHA-256 of the public key, in Crockford base 32) in person. The keeper serves the keys; a keeper that swapped one could read what is sealed to it, which this check catches.
 
+## Machines of an account
+
+The INNERNET account is the only owner of machines. A person or company account holds any number of them; a machine
+is in at most one account. The machine key only proves which machine is speaking; the wallet only says where its
+earnings go. Passkeys no longer own machines.
+
+- **Adding a machine** is the device sign-in used by command-line tools and TVs. The machine signs a request with its
+  own key (a REG-1-CONNECT record, each used once) and gets a short code and the page
+  `/registry/send#machine=<code>`. The app opens that page; the terminal prints it (open it on any device). Signed in
+  (or after creating an account there), the person presses **Add this machine**. The machine polls with its poll token
+  and carries on. A request lasts 15 minutes; a newer one replaces it. Only the machine that asked moves.
+- **Removing** works from the machine (`innernet-provider signout`, or Remove in the app) or from Your machines in the
+  account. The machine keeps running; adding it again is the same sign-in.
+- **Your machines** in the account: name, state, online, reachability over 7 days, earnings over 30 days, and Pause,
+  Resume and Remove for each.
+- **Old passkey groups.** The old dashboard shows "Move to my account": signed in there with the passkey and in the
+  same browser with the account, one click moves every machine of the group into the account. The passkey proves the
+  group; afterwards it is no longer used for machines.
+- **Stored** in the existing owner table (`machine_owner`) with owner `acct:<account id>`, so several machines and a
+  shared payout contract work as before.
+
+Machine routes (under `/registry/v1`): `POST /machines/state`, `POST /machines/link`, `GET /machines/link/status`
+(header `X-Poll-Token`), `POST /machines/unlink`; each POST body is a signed connect record. Old dashboard:
+`POST /api/me/move-to-account` (both sessions).
+
 ## API (`/registry/send/acct/api`)
 
 | Group | Routes |
@@ -68,6 +93,7 @@ A company and its members share a page in Send: their people as tiles. A file dr
 | Saved items | `GET /items`, `POST /items`, `DELETE /items/{id}` |
 | Balance | `GET /balance`, `POST /topup`, `POST /topup/check`, `POST /refund` |
 | Sends | `GET /sends`, `POST /sends/{id}/end`, `POST /sends/{id}/renew`, `POST /sends/{id}/auto` |
+| Machines | `GET /machines`, `GET /machines/link?code=`, `POST /machines/link`, `POST /machines/{id}/intent`, `POST /machines/{id}/unlink` |
 | Company space | `POST /recv`, `GET /people`, `POST /drops`, `GET /drops`, `POST /drops/{id}/opened`, `POST /drops/{id}/hide`, `POST /company/rules`, `GET /company/log` |
 
 Every POST needs the header `X-Innernet: 1` and a same-origin `Origin`.

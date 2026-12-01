@@ -724,3 +724,7 @@ details.senderkey.private .actions { margin-top: 10px; display: flex; gap: 8px; 
 /* A download that stopped: it goes on from the last part, without another opening. */
 .dl-pause { margin-top: 14px; padding: 14px 16px; border: 1px solid #fff; }
 .dl-pause p { margin: 0 0 10px; }
+table.adm.mach td { vertical-align: middle; }
+.move { margin: 0 0 18px; border-color: var(--warn); }
+.move h2 { margin-top: 0; }
+table.adm.mach td.acts { white-space: nowrap; } table.adm.mach td.acts .btn + .btn { margin-left: 6px; }

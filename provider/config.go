@@ -44,6 +44,7 @@ type Config struct {
 	Port        int               `json:"port"`
 	Network     string            `json:"network"`
 	Payout      string            `json:"payout_contract"`
+	Wallet      string            `json:"wallet,omitempty"` // the owner's wallet the payout contract pays (set in the app)
 	Registry    string            `json:"registry"`
 	Storage     int               `json:"storage_gib"`
 	RelayCap    int               `json:"relay_gib_per_month"`     // Bandwidth: relay and VPN exit together, GiB a month

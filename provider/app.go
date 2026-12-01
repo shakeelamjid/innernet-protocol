@@ -48,6 +48,7 @@ var (
 	reMachine    = regexp.MustCompile(`Machine code:\s+([A-Z0-9-]{6,})`)
 	reOneTime    = regexp.MustCompile(`^\s*Code:\s+(\S+)`)
 	reClaimURL   = regexp.MustCompile(`https?://\S+/(claim|setup)\S*`)
+	rePayURL     = regexp.MustCompile(`https?://\S+/payout\S*#receiver=\S+`)
 	appIdleAfter = 90 * time.Second
 )
 
@@ -56,7 +57,8 @@ type appJob struct {
 	Lines   []string `json:"lines"`
 	Code    string   `json:"code,omitempty"`
 	URL     string   `json:"url,omitempty"`
-	Reach   bool     `json:"reach"` // the machine asks: test the port again, or connect out instead
+	PayURL  string   `json:"pay_url,omitempty"` // the payout contract is made in the wallet: this page does it
+	Reach   bool     `json:"reach"`             // the machine asks: test the port again, or connect out instead
 	Done    bool     `json:"done"`
 	Err     string   `json:"error,omitempty"`
 	Started int64    `json:"started"`
@@ -71,11 +73,12 @@ type appServer struct {
 	anyHost   bool   // in a container the page is reached by this machine's address on the network
 	container bool   // the container keeps serving by itself: no background service to install
 	latest    string // the newest release, checked every few hours: the window offers it
-	job      *appJob
-	seen     time.Time
-	status   *statusView
-	statusAt time.Time
-	exe      string
+	job       *appJob
+	seen      time.Time
+	status    *statusView
+	statusAt  time.Time
+	exe       string
+	link      linker
 }
 
 func cmdApp(args []string) error {
@@ -179,6 +182,8 @@ func (s *appServer) routes() http.Handler {
 	mux.HandleFunc("/api/run", s.handleRun)
 	mux.HandleFunc("/api/key", s.handleKey)
 	mux.HandleFunc("/api/open", s.handleOpen)
+	mux.HandleFunc("/api/link", s.handleLink)
+	mux.HandleFunc("/api/setup", s.handleSetup)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if t := r.URL.Query().Get("t"); t != "" && r.URL.Path == "/" {
 			http.SetCookie(w, &http.Cookie{Name: "t", Value: t, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
@@ -292,13 +297,10 @@ func (s *appServer) watchUpdates() {
 // The commands a button runs. Each is the terminal command, so the window and the terminal
 // always do the same thing.
 var appActions = map[string][]string{
-	"connect":   {"start", "--mode", "web", "--no-browser"},
-	"again":     {"start", "--mode", "web", "--no-browser", "--again"},
 	"pause":     {"pause"},
 	"resume":    {"resume"},
 	"service":   {"service", "install"},
 	"unservice": {"service", "uninstall"},
-	"dashboard": {"login"},
 	"update":    {"update"},
 }
 
@@ -314,7 +316,7 @@ func (s *appServer) handleRun(w http.ResponseWriter, r *http.Request) {
 	if d.Action == "cancel" {
 		s.mu.Lock()
 		if s.job != nil && !s.job.Done && s.job.cmd != nil && s.job.cmd.Process != nil {
-			s.job.Err = "Cancelled. Start again whenever you like: the machine code stays the same."
+			s.job.Err = "Cancelled. Start again whenever you like."
 			_ = s.job.cmd.Process.Kill()
 		}
 		s.mu.Unlock()
@@ -388,6 +390,13 @@ func (s *appServer) runJob(j *appJob, argv []string) error {
 			if m := reClaimURL.FindString(line); m != "" && j.URL == "" {
 				j.URL = strings.TrimRight(m, ".,:")
 			}
+			if m := rePayURL.FindString(line); m != "" && j.PayURL == "" {
+				j.PayURL = m
+				go openAppWindow(m)
+			}
+			if strings.Contains(line, "Payout contract:") {
+				j.PayURL = ""
+			}
 			if strings.Contains(line, "Clients cannot reach port") {
 				j.Reach = true
 			}
@@ -450,21 +459,22 @@ func (s *appServer) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 256)).Decode(&d)
 	site := strings.TrimSuffix(defaultRegistry, "/registry/v1")
-	reg := strings.TrimSuffix(defaultRegistry, "/v1")
-	if c, err := loadConfig(); err == nil && c.Registry != "" {
-		reg = strings.TrimSuffix(strings.TrimRight(c.Registry, "/"), "/v1")
-	}
-	target := map[string]string{"claim": reg + "/claim", "setup": reg + "/setup", "help": site + "/provide/"}[d.What]
+	reg := strings.TrimSuffix(appRegistry(), "/v1")
+	target := map[string]string{"account": reg + "/send#account", "terms": reg + "/terms", "help": site + "/provide/"}[d.What]
 	s.mu.Lock()
-	if d.What == "claim" && s.job != nil && s.job.URL != "" {
-		target = s.job.URL
+	if d.What == "pay" && s.job != nil && s.job.PayURL != "" {
+		target = s.job.PayURL
 	}
 	s.mu.Unlock()
 	if target == "" {
 		http.Error(w, "unknown page", http.StatusBadRequest)
 		return
 	}
-	openBrowser(target)
+	if d.What == "help" {
+		openBrowser(target)
+	} else {
+		openAppWindow(target)
+	}
 	writeJSON(w, map[string]any{"ok": true, "url": target})
 }
 

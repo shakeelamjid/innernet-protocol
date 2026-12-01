@@ -420,6 +420,7 @@
     if (busy && h !== 'new') return;
     if (h === 'sends') { view('sends'); renderSent(); }
     else if (h === 'account') { view('account'); AUI.render(); }
+    else if (h.indexOf('machine=') === 0) { try { sessionStorage.setItem('innernet-machine-link', h.slice(8)); } catch (e) { /* private mode */ } history.replaceState(null, '', '#account'); view('account'); AUI.render(); }
     else if (h === 'team') { if (window.InnernetTeam && $('nav-team').hidden === false) { view('team'); window.InnernetTeam.show(); } else { location.hash = 'account'; } }
     else if (h === 'signup' || h === 'signup-company') { view('account'); Promise.resolve(AUI.render()).then(function () { AUI.signup(h === 'signup-company'); }); }
     else if (h === 'new') { if (!using && !$('done').hidden) { /* the result of the last send stays on screen */ } view('new'); }

@@ -320,3 +320,80 @@ def _body(owner, **over):
          "owner_pub": owner.pub, "keeper_share": send.b64u(b"S" * 32), "preview": send.b64u(b"p"), "meta": send.b64u(b"m")}
     b.update(over)
     return b
+
+
+def test_machines_link_to_an_account_from_the_app_and_unlink_from_either_side(env):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from tests.test_registry_service import connect_record
+    app, _, _ = env
+    c = client(app)
+    assert sign_up(c, "asma")[0].status_code == 200
+    R = "/registry/v1/machines"
+    det = {"os": "darwin", "arch": "arm64", "name": "studio-mac"}
+    k1, k2 = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    n = iter(f"{i:032x}" for i in range(1, 100))
+    rec = lambda k: connect_record(k, det, nonce=next(n))  # noqa: E731
+
+    st = c.post(R + "/state", json=rec(k1)).json()
+    assert st["linked"] is False and st["account"] is None
+    r1 = rec(k1)
+    ask = c.post(R + "/link", json=r1).json()
+    assert c.post(R + "/link", json=r1).status_code == 409          # a signed request works once
+    poll = {"x-poll-token": ask["poll"]}
+    assert c.get(R + "/link/status", headers=poll).json()["status"] == "waiting"
+    view = c.get(A + "/machines/link", params={"code": ask["code"]}).json()
+    assert view["name"] == "studio-mac" and view["to"] == "@asma" and view["already"] is False
+    assert c.post(A + "/machines/link", json={"code": ask["code"]}).status_code == 403   # no app header
+    assert c.post(A + "/machines/link", json={"code": ask["code"]}, headers=H).json()["ok"] is True
+    assert c.post(A + "/machines/link", json={"code": ask["code"]}, headers=H).status_code == 404   # used
+    done = c.get(R + "/link/status", headers=poll).json()
+    assert done["status"] == "linked" and done["linked"] and done["account"] == "@asma"
+
+    # A second machine joins the same account.
+    ask2 = c.post(R + "/link", json=rec(k2)).json()
+    c.post(A + "/machines/link", json={"code": ask2["code"]}, headers=H)
+    ids = [m["id"] for m in c.get(A + "/machines").json()["machines"]]
+    m1, m2 = k1.public_key().public_bytes_raw().hex(), k2.public_key().public_bytes_raw().hex()
+    assert ids == [m1, m2]
+
+    # Unlink from the account, then from the machine; relink works again.
+    assert c.post(A + f"/machines/{m2}/unlink", headers=H).json()["ok"]
+    assert [m["id"] for m in c.get(A + "/machines").json()["machines"]] == [m1]
+    assert c.post(R + "/unlink", json=rec(k1)).json()["linked"] is False
+    assert c.get(A + "/machines").json()["machines"] == []
+    again = c.post(R + "/link", json=rec(k1)).json()
+    c.post(A + "/machines/link", json={"code": again["code"]}, headers=H)
+    assert c.post(R + "/state", json=rec(k1)).json()["account"] == "@asma"
+
+    # Another account cannot touch it; signed out sees nothing.
+    other = client(app)
+    sign_up(other, "bilal")
+    assert other.post(A + f"/machines/{m1}/unlink", headers=H).status_code == 404
+    assert client(app).get(A + "/machines").status_code == 401
+
+
+def test_a_passkey_group_moves_into_an_account_in_one_click(env):
+    import secrets as _s
+    from innernet2.registry_service.store import token_hash
+    from innernet2.registry_service import owners as own
+    app, _, _ = env
+    store = app.state.store if hasattr(app.state, "store") else None
+    c = client(app)
+    sign_up(c, "asma")
+    root, other = "aa" * 32, "bb" * 32
+    db = app.state.registry_store if hasattr(app.state, "registry_store") else store
+    assert db is not None
+    db.x("INSERT INTO claims(code_hash, poll_hash, provider, detected, created_at, expires_at, status) VALUES (?,?,?,?,?,?,?)",
+         ("h1", "p1", root, "{}", 1, 2, "done"))
+    own.link(db, other, root)
+    tok = _s.token_urlsafe(16)
+    db.x("INSERT INTO sessions(token_hash, id, provider, created_at, expires_at, ip, user_agent) VALUES (?,?,?,?,?,?,?)",
+         (token_hash(tok), "s1", root, 1, 2**40, "", ""))
+    c.cookies.set("__Host-innernet_registry", tok)
+    assert client(app).post("/registry/api/me/move-to-account", headers=H).status_code == 401
+    r = c.post("/registry/api/me/move-to-account", headers=H).json()
+    assert r["account"] == "@asma" and set(r["moved"]) == {root, other}
+    assert {m["id"] for m in c.get(A + "/machines").json()["machines"]} == {root, other}
+    assert c.post("/registry/api/me/move-to-account", headers=H).status_code == 401   # the passkey session is closed
+    assert c.post(A + f"/machines/{root}/intent", json={"action": "pause"}, headers=H).status_code == 409   # not set up
+    assert c.post(A + f"/machines/{root}/intent", json={"action": "explode"}, headers=H).status_code == 400

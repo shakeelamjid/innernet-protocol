@@ -551,6 +551,14 @@
             <p class="notice" id="who-lock" hidden>This device does not hold your account key. Sign out and sign in again here to see your saved links and PINs.</p>
           </section>
 
+          <section class="card frame step" id="ac-link" hidden>
+            <h2>Add this machine to your account?</h2>
+            <p id="lk-what"></p>
+            <p class="note" id="lk-note"></p>
+            <div class="inline"><button class="btn btn-primary" type="button" id="lk-go">Add this machine</button><button class="btn" type="button" id="lk-no">Not now</button></div>
+            <p class="msg" id="lk-msg" role="status"></p>
+          </section>
+
           <section class="card frame step" id="ac-bal">
             <h2>Balance</h2>
             <p class="bal-big" id="bal-amount">0.00 USDC</p>
@@ -578,6 +586,13 @@
             <h2>Your things</h2>
             <p class="note">Everything sent while signed in, with what you can do now. Links and PINs are under <a href="#sends">Your sends</a>.</p>
             <div class="things" id="things"></div>
+          </section>
+
+          <section class="card frame step" id="ac-machines">
+            <h2>Your machines</h2>
+            <p class="note">Every machine you run. To add one, open the INNERNET app on it (or run <code>innernet-provider start</code>) and sign in. Removing one leaves it running.</p>
+            <table class="adm mach"><thead><tr><th>Machine</th><th>State</th><th>Uptime 7d</th><th>Earned 30d</th><th></th></tr></thead><tbody id="mach-list"></tbody></table>
+            <p class="msg" id="mach-msg" role="status"></p>
           </section>
 
           <section class="card frame step" id="ac-company" hidden>

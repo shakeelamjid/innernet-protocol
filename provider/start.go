@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +45,7 @@ func cmdStart(args []string) error {
 	via := fs.String("via", "", "force how clients reach this machine: relay (ST81 relay) or tunnel (HTTPS); default: try direct first")
 	again := fs.Bool("again", false, "run the whole setup again on a machine that is already set up")
 	network := fs.String("network", "base", "terminal mode: base (real USDC) or base-sepolia (testnet)")
+	signin := fs.Bool("signin", false, "with --yes: also sign in to an INNERNET account (waits for Add this machine)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -65,8 +67,10 @@ func cmdStart(args []string) error {
 		fmt.Println(dim("  Payments are real USDC on Base. Your key never leaves this machine."))
 	}
 	fmt.Println()
-	total := 9 // 4 checks here, then 5 steps applying the website's choice
-	if *yes || strings.EqualFold(*mode, "terminal") {
+	total := 7 // key, 3 checks, account, setup, background service
+	if strings.EqualFold(*mode, "web") {
+		total = 9 // 4 checks here, then 5 steps applying the website's choice
+	} else if *yes && !*signin {
 		total = 6
 	}
 	st := newStepper(total)
@@ -90,12 +94,21 @@ func cmdStart(args []string) error {
 	}
 	fmt.Println()
 	if m == "" {
-		m = "web" // agents and power users: --mode terminal (or --yes)
+		m = "terminal" // the old website setup (passkey) only with --mode web
 	}
 	switch m {
 	case "web":
 		return startWeb(reg, priv, f, *noOpen)
 	case "terminal":
+		if !*yes || *signin {
+			v, err := signInTerminal(*noOpen)
+			st.begin("Account")
+			if err != nil {
+				st.fail("%v", err)
+				return err
+			}
+			st.ok("in %s", v.Account)
+		}
 		return startTerminal(reg, priv, f, *yes, *wallet, *svc, *network)
 	}
 	return errors.New("--mode must be web or terminal")
@@ -118,11 +131,14 @@ func showSetUp(reg string) error {
 	fmt.Println("  " + green(markOK) + " This machine is already set up.")
 	fmt.Println()
 	setupURL := strings.TrimSuffix(strings.TrimRight(reg, "/"), "/v1") + "/setup"
-	fmt.Println("  Change what you offer: " + bold(setupURL) + " (sign in with your passkey).")
-	if code, ok := machineCode(); ok && code != "" {
-		fmt.Println("  No passkey on this device? Enter the machine code at the claim page: " + bold(code))
+	_ = setupURL
+	var l linker
+	if v := l.state(true); v.Linked {
+		fmt.Println("  In your INNERNET account " + bold(v.Account) + ". Manage it there under Your machines, or in the INNERNET app.")
+	} else if v.Error == "" {
+		fmt.Println("  Not in an INNERNET account yet: " + bold("innernet-provider signin"))
 	}
-	fmt.Println(dim("  The background service applies the change; no terminal needed. Start over: innernet-provider start --again"))
+	fmt.Println(dim("  Change what you share: innernet-provider start --again"))
 	fmt.Println()
 	return nil
 }
@@ -440,7 +456,7 @@ func startTerminal(reg string, priv ed25519.PrivateKey, f *facts, yes bool, wall
 			}
 			wallet = ask("Your wallet address on Base Sepolia (receives your share)", "")
 		}
-		split, err := findPayout(reg, wallet, !yes)
+		split, err := findPayout(reg, wallet, c.Network, !yes || os.Getenv("INNERNET_FROM_APP") == "1")
 		if err != nil {
 			return err
 		}
@@ -465,14 +481,18 @@ func startTerminal(reg string, priv ed25519.PrivateKey, f *facts, yes bool, wall
 }
 
 // findPayout returns the payout contract for wallet, waiting while the person creates it in the browser.
-func findPayout(reg, wallet string, wait bool) (string, error) {
+func findPayout(reg, wallet, network string, wait bool) (string, error) {
 	if !reEVM.MatchString(wallet) {
 		return "", errors.New("that is not a wallet address (0x followed by 40 hex characters)")
 	}
 	deadline := time.Now().Add(20 * time.Minute)
 	shown := false
 	for {
-		resp, err := httpClient.Get(reg + "/split?receiver=" + wallet)
+		caip := networks[network]
+		if caip == "" {
+			caip = networks["base-sepolia"]
+		}
+		resp, err := httpClient.Get(reg + "/split?receiver=" + wallet + "&network=" + url.QueryEscape(caip))
 		if err != nil {
 			return "", fmt.Errorf("could not reach the registry: %v", err)
 		}
@@ -497,7 +517,9 @@ func findPayout(reg, wallet string, wait bool) (string, error) {
 			fmt.Println("You do not have a payout contract yet. Create it with your wallet (one click):")
 			fmt.Println("    " + out.CreateURL)
 			fmt.Println("Waiting for it to appear on-chain…")
-			openBrowser(out.CreateURL)
+			if os.Getenv("INNERNET_FROM_APP") != "1" { // the app opens it in its own window
+				openBrowser(out.CreateURL)
+			}
 			shown = true
 		}
 		if time.Now().After(deadline) {
@@ -519,7 +541,7 @@ func cmdPayout(args []string) error {
 	if err != nil {
 		return err
 	}
-	split, err := findPayout(registryURL(c), args[0], true)
+	split, err := findPayout(registryURL(c), args[0], c.Network, true)
 	if err != nil {
 		return err
 	}
@@ -616,7 +638,7 @@ func afterSetup(quiet, wantService bool) {
 			[2]string{"Hours", describeHours(c.Hours)})
 	}
 	rows = append(rows, [2]string{"Details", detailsPath()},
-		[2]string{"Dashboard", "https://innernetcorp.com/dashboard"},
+		[2]string{"Your machines", strings.TrimSuffix(appRegistry(), "/v1")+"/send#account"},
 		[2]string{"Next", "innernet-provider status"})
 	box("You are set up", rows)
 	fmt.Println(dim("  The registry checks your machine for a while, then lists it. Keep it online."))

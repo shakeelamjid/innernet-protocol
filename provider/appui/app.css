@@ -47,3 +47,21 @@ code { font-family: ui-monospace, monospace; }
 @media (max-width: 480px) { .tiles { grid-template-columns: 1fr; } .code-box { flex-wrap: wrap; } }
 .upd { display: flex; align-items: center; gap: 14px; padding: 10px 26px; border-bottom: 1px solid #fff; font-size: 14px; }
 .upd span { margin-right: auto; }
+.acct { border: 1px solid var(--line); padding: 14px 16px; margin: 0 0 8px; }
+.acct strong { display: block; font-weight: 400; font-size: 18px; margin-top: 4px; }
+.acct em { display: block; font-style: normal; color: var(--dim); font-size: 13px; margin-top: 2px; }
+.acct .row { margin: 12px 0 0; }
+.acct .msg { margin: 8px 0 0; }
+.acct .msg:empty { display: none; }
+.acct { margin: 0 0 26px; }
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+fieldset:disabled { opacity: .45; }
+.form .f { display: grid; gap: 6px; margin: 0 0 16px; }
+.form .f span { font-size: 13px; color: var(--dim); }
+.form .f em { font-style: normal; font-size: 12px; color: var(--dim); }
+.form input:not([type=checkbox]) { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line2); padding: 10px 12px; width: 100%; }
+.form input:focus { outline: none; border-color: #fff; }
+.form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.check { display: flex; gap: 10px; align-items: center; margin: 4px 0 6px; font-size: 14px; }
+.check input { width: 16px; height: 16px; accent-color: #fff; }
+@media (max-width: 520px) { .form .two { grid-template-columns: 1fr; } }

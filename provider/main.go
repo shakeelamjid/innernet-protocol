@@ -76,6 +76,10 @@ func main() {
 		err = cmdUninstall(args)
 	case "pause", "resume", "leave", "reinstate":
 		err = cmdIntent(cmd)
+	case "signin":
+		err = cmdSignIn(args)
+	case "signout":
+		err = cmdSignOut(args)
 	case "login":
 		err = cmdLogin(args)
 	case "backup":
@@ -102,7 +106,9 @@ func usage() {
 
 Setup
   app                  the same, in a small window instead of this terminal
-  start                one-command setup: checks this machine, then set up on the website or here
+  start                one-command setup: checks this machine, signs in to your INNERNET account, asks what to share
+  signin               put this machine in your INNERNET account (a link and a code; works over SSH)
+  signout              take this machine out of its account (it keeps running)
   init                 step-by-step setup in the terminal: what you offer, prices
   payout 0x...         find (or open the page to create) the payout contract for your wallet
   wallet set 0x...     set your payout split contract address
@@ -123,11 +129,11 @@ Registry
   reinstate            after a suspension or a long absence: be checked and listed again
   apply [--dry-run]    send your signed provider form to the registry
   status [--watch]     one screen: listing, service, online, address, hours, uptime, earnings
-  login                get a one-time link to the web dashboard (add a passkey there)
-  passkeys [remove N]  list the passkeys that open your dashboard; remove a lost one
+  login                old passkey dashboard: one-time link (to move your machines into your account)
+  passkeys [remove N]  list the old passkeys of this machine; remove a lost one
   terms [accept]       show the provider and client terms; agree to the current provider terms
-  code [--json]        show this machine's code (enter it on the website; stays until you rekey)
-  rekey                replace the machine code (the old one stops working at once)
+  code [--json]        old website setup: this machine's code
+  rekey                replace the old machine code
 
 Other
   update [--check]     install the newest release (start and serve also update by themselves;

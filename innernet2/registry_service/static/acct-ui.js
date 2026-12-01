@@ -397,7 +397,59 @@
     $('who-name').textContent = me.display;
     $('who-line').textContent = (me.kind === 'person' ? 'Personal account @' + me.name : me.kind === 'company' ? 'Company account ' + me.name + (me.verified ? ' ✓ proven' : ' (record not found)') : 'Member ' + me.name) + ' · since ' + St.when(me.created).replace(/,[^,]*$/, '');
     $('who-lock').hidden = A.unlocked();
-    await Promise.all([balance().catch(function (e) { say('bal-msg', e.message, true); }), things(), company().catch(function (e) { say('co-msg', e.message, true); })]);
+    await Promise.all([linkCard(), machines().catch(function (e) { say('mach-msg', e.message, true); }), balance().catch(function (e) { say('bal-msg', e.message, true); }), things(), company().catch(function (e) { say('co-msg', e.message, true); })]);
+  }
+
+  function linkCode() { try { return sessionStorage.getItem('innernet-machine-link') || ''; } catch (e) { return ''; } }
+  function dropLink() { try { sessionStorage.removeItem('innernet-machine-link'); } catch (e) { /* private mode */ } $('ac-link').hidden = true; }
+  async function linkCard() {                           // a machine asked, from the INNERNET app, to join this account
+    const code = linkCode();
+    $('ac-link').hidden = !code;
+    if (!code) return;
+    say('lk-msg', '');
+    let v;
+    try { v = await A.api('GET', '/machines/link?code=' + encodeURIComponent(code)); }
+    catch (e) { $('lk-what').textContent = e.message; $('lk-note').textContent = ''; $('lk-go').hidden = true; $('lk-no').textContent = 'Close'; $('lk-no').onclick = dropLink; return; }
+    $('lk-go').hidden = false; $('lk-no').textContent = 'Not now';
+    $('lk-what').textContent = v.already ? '"' + v.name + '" is already in ' + v.to + '.' : 'Add "' + v.name + '"' + (v.os ? ' (' + v.os + ')' : '') + ' to ' + v.to + '?';
+    $('lk-note').textContent = v.from_account && !v.already ? 'It moves here from ' + v.from_account + '.' : v.old_group ? 'It leaves its old passkey group. To move the whole group, use Move to my account on the old dashboard.' : 'Only do this if you just pressed Sign in on that machine. You can remove it here at any time.';
+    $('lk-go').onclick = async function () {
+      $('lk-go').disabled = true;
+      try { await A.api('POST', '/machines/link', { code: code }); dropLink(); await machines(); say('mach-msg', '"' + v.name + '" is added. Go back to the machine: it carries on by itself.'); }
+      catch (e) { say('lk-msg', e.message, true); }
+      $('lk-go').disabled = false;
+    };
+    $('lk-no').onclick = dropLink;
+  }
+  async function machines() {
+    const d = await A.api('GET', '/machines'), body = $('mach-list');
+    body.replaceChildren();
+    if (!d.machines.length) { const tr = el('tr'), td = el('td', 'None yet.', 'dim'); td.colSpan = 5; tr.append(td); body.append(tr); return; }
+    d.machines.forEach(function (m) {
+      const tr = el('tr'), un = el('button', 'Remove', 'btn btn-sm');
+      tr.append(el('td', (m.name || m.id.slice(0, 12)) + (m.region ? ' · ' + m.region : '')),
+        el('td', (m.online ? 'online, ' : 'offline, ') + m.state),
+        el('td', m.uptime_7d == null ? '–' : String(m.uptime_7d)),
+        el('td', m.earned_30d + ' USDC'));
+      const td = el('td'); td.className = 'acts';
+      const off = m.state === 'paused' || m.state === 'leaving';
+      if (m.state !== 'setup') {
+        const pz = el('button', off ? 'Resume' : 'Pause', 'btn btn-sm');
+        pz.addEventListener('click', async function () {
+          pz.disabled = true;
+          try { await A.api('POST', '/machines/' + m.id + '/intent', { action: off ? 'resume' : 'pause' }); say('mach-msg', '"' + (m.name || m.id.slice(0, 12)) + (off ? '" takes new files again.' : '" is paused: it keeps what it holds and takes nothing new.')); await machines(); }
+          catch (e) { say('mach-msg', e.message, true); pz.disabled = false; }
+        });
+        td.append(pz);
+      }
+      td.append(un); tr.append(td);
+      un.addEventListener('click', async function () {
+        un.disabled = true;
+        try { await A.api('POST', '/machines/' + m.id + '/unlink'); say('mach-msg', '"' + (m.name || m.id.slice(0, 12)) + '" is removed from this account. It keeps running; sign in on it to add it again.'); await machines(); }
+        catch (e) { say('mach-msg', e.message, true); un.disabled = false; }
+      });
+      body.append(tr);
+    });
   }
 
   window.InnernetAcctUI = {

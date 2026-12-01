@@ -37,6 +37,18 @@ terminal always do the same. The setup's question about reaching the machine (te
 is answered with two buttons. The window closes itself 90 seconds after its page is gone; the background service
 keeps serving. One window per computer: opening the app again brings back the running one.
 
+Setup in the window, no terminal and no website: **Sign in** (the page opens; sign in or create an account; press
+Add this machine), then a form (name, storage, bandwidth a month, wallet on Base, the provider terms) and **Set up
+this machine**. The window runs `start --mode terminal --yes --service --wallet …` with those answers. When the wallet
+has no payout contract yet, the window opens the payout page (QR for a phone wallet, or a browser wallet) and goes on
+by itself once the contract exists. The network is the one the registry takes payments on (`/v1/config`); when it takes
+both, a box chooses the test network. "Change what you share" opens the same form and signs again. Remove from account
+is in the Account box; Your account opens the account's machine list.
+
+Terminal: `innernet-provider start` signs in the same way (it prints the page and a code; open it on any device, also
+over SSH), then asks what to share. `signin` and `signout` do only that step. `start --mode web` (the old website setup
+with a passkey) is still there for old installs, no longer the default.
+
 Updates: the app updates itself to the `innernet-app-<os>-<arch>` file of the newest release, except on macOS, where
 the bundle is replaced from the download page. Builds: `provider/pack/build.sh` (NSIS for the Windows installer,
 `rcodesign` for the ad-hoc macOS signature), run by the release workflow. Not signed by Microsoft or notarised by Apple.

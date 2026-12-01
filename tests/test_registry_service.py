@@ -830,7 +830,7 @@ def test_go_closed_port_falls_back_to_the_tunnel_and_can_go_direct(tmp_path):
         env = {**os.environ, "INNERNET_HOME": str(tmp_path / "home"), "INNERNET_POLL_MS": "100", "INNERNET_NO_SERVICE": "1",
                "INNERNET_NO_PORTMAP": "1", "INNERNET_NO_FIREWALL": "1", "INNERNET_NO_UPDATE": "1",
                "INNERNET_REGISTRY": f"http://127.0.0.1:{port}/registry/v1"}
-        proc = subprocess.Popen([str(binary), "start", "--no-browser", "--port", str(offer_port)], env=env,
+        proc = subprocess.Popen([str(binary), "start", "--mode", "web", "--no-browser", "--port", str(offer_port)], env=env,
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         code, out = None, ""
         while code is None:
@@ -884,7 +884,7 @@ def test_go_serve_applies_a_change_made_on_the_website(tmp_path):
         env = {**os.environ, "INNERNET_HOME": str(tmp_path / "home"), "INNERNET_POLL_MS": "100", "INNERNET_NO_SERVICE": "1",
                "INNERNET_NO_PORTMAP": "1", "INNERNET_NO_UPDATE": "1", "INNERNET_PRESENCE_SEC": "1",
                "INNERNET_REGISTRY": f"http://127.0.0.1:{port}/registry/v1"}
-        proc = subprocess.Popen([str(binary), "start", "--no-browser", "--port", str(offer_port)],
+        proc = subprocess.Popen([str(binary), "start", "--mode", "web", "--no-browser", "--port", str(offer_port)],
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         code = None
         while code is None:

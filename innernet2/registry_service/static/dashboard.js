@@ -114,6 +114,18 @@
     }
   });
 
+  if ($('move-go')) $('move-go').addEventListener('click', async function () {
+    const b = $('move-go'), m = $('move-msg'); b.disabled = true; m.classList.remove('error');
+    try {
+      const r = await I.api('/api/me/move-to-account', {});
+      m.textContent = r.moved.length + ' machine' + (r.moved.length === 1 ? '' : 's') + ' moved to ' + r.account + '. Opening your account…';
+      setTimeout(function () { location.href = I.BASE + '/send#account'; }, 1200);
+    } catch (e) {
+      m.classList.add('error');
+      m.textContent = /sign in to your INNERNET account/.test(e.message) ? 'Sign in to your INNERNET account in this browser first (the button next to this one), then press Move again.' : e.message;
+      b.disabled = false;
+    }
+  });
   function render(d) {
     const e = d.provider;
     window.__provider = e.id;
