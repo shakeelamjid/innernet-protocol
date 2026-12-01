@@ -90,7 +90,7 @@
 
   /* Finish a download kept on this device: the parts already here, then the rest. */
   async function resumeDownload(saved) {
-    $('dlr').hidden = true; $('ask').hidden = true; $('work').hidden = false; $('film').hidden = true;
+    $('dlr').hidden = true; $('ask').hidden = true; $('work').hidden = false; $('film').hidden = true; $('ad-slot').hidden = true;
     [0, 1, 2, 3].forEach(function (i) { steps.set(i, 'done'); });
     const out = [];
     for (let n = 0; n < saved.got; n++) {
@@ -184,6 +184,7 @@
     stepsFor();
     steps.set(0, 'done');
     $('ask').hidden = false;
+    adSlot(info.ad);
     held = info.held; due = info.release_at;
     strongPin = !!(info.extras || {}).strong_pin;
     if (strongPin) { $('pin').inputMode = 'text'; $('pin').maxLength = 14; $('pin').removeAttribute('pattern'); $('pin').placeholder = 'XXXXX-XXXXX'; document.querySelector('label[for=pin]').textContent = 'PIN from the sender: 10 letters and digits'; }
@@ -192,6 +193,17 @@
     gate();
     if (info.collect) collect();
     if (joint && autoPin && !$('go').disabled) $('form').requestSubmit();
+  }
+  /* One ad slot, free sends only, before opening: a frame from the separate ad address, sandboxed without same-origin,
+     so it cannot reach this page, its storage, the link, the PIN or the file. Gone once the content is opened. */
+  function adSlot(ad) {
+    const box = $('ad-slot');
+    if (!ad || !/^https:\/\/|^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(ad.src) || box.querySelector('iframe')) return;
+    const f = document.createElement('iframe');
+    f.src = ad.src; f.width = ad.w; f.height = ad.h; f.title = 'Advertisement'; f.loading = 'lazy';
+    f.setAttribute('sandbox', 'allow-scripts allow-popups allow-popups-to-escape-sandbox');
+    f.setAttribute('referrerpolicy', 'no-referrer'); f.setAttribute('scrolling', 'no');
+    box.append(f); box.hidden = false;
   }
   function stepsFor() {
     steps = St.steps($('six'), $('bar'), [
@@ -437,7 +449,7 @@
     let rel;
     try { rel = await (await St.api('POST', '/files/' + id + '/open', body)).json(); }
     catch (e) { steps.set(1, 'wait'); steps.set(2, 'wait', 'The keeper checks the sender’s rules, then hands over its part.'); $('work').hidden = true; throw e; }
-    $('ask').hidden = true;
+    $('ask').hidden = true; $('ad-slot').hidden = true;
     steps.set(1, 'done');
     film.beat('check', 'The keeper checked ' + checks.length + ' rules');
     film.beat('release', 'It released its key piece');

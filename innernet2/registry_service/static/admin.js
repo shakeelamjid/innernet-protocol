@@ -307,9 +307,23 @@
   async function loadAds() {
     const d = await I.api('/api/admin/ads'), a = d.ads, sp = d.space;
     $('ad-origin').textContent = a.origin
-      ? 'Ads are served from ' + a.origin + ', a separate address. The box cannot see the app\'s pages, links, PINs or files. Ads never show on paid sends or inside opened content.'
+      ? 'One slot on the receiver\'s page of free sends, below the Open button. Served from ' + a.origin + ', a separate address: it cannot see the app\'s pages, links, PINs or files. Never on paid sends, never inside opened content.'
       : 'Ads are off until a separate address is set: add a subdomain such as ads.innernetcorp.com to the registry in Coolify, then set INNERNET_SEND_AD_ORIGIN to it (https://…) and redeploy.';
     $('ad-code').value = a.code; $('ad-on').checked = a.on; $('ad-on').disabled = !a.origin;
+    const ob = $('own-ads'); ob.textContent = '';
+    if (!d.booked.length) { const tr = el('tr'); const t = el('td', 'None yet.', 'dim'); t.colSpan = 5; tr.append(t); ob.append(tr); }
+    d.booked.forEach(function (x) {
+      const tr = el('tr'), pic = el('td'), im = el('img'); im.src = x.image; im.alt = ''; im.width = 96; im.height = 80; im.style.objectFit = 'cover'; pic.append(im);
+      const info = el('td'); info.append(el('div', x.title), el('div', x.url, 'dim mono'));
+      const acts = el('td');
+      const sw = el('button', x.on ? 'Turn off' : 'Turn on', 'btn btn-sm'), del = el('button', 'Delete', 'btn btn-sm');
+      sw.addEventListener('click', async function () { await I.api('/api/admin/ads/own/' + x.id, { action: x.on ? 'off' : 'on' }); loadAds(); });
+      del.addEventListener('click', async function () { if (del.dataset.sure) { await I.api('/api/admin/ads/own/' + x.id, { action: 'delete' }); loadAds(); } else { del.dataset.sure = '1'; del.textContent = 'Delete for good?'; } });
+      acts.append(sw, ' ', del);
+      tr.append(pic, info, el('td', x.shown.toLocaleString()), el('td', x.clicks.toLocaleString() + (x.shown ? ' (' + (100 * x.clicks / x.shown).toFixed(1) + '%)' : '')), acts);
+      if (!x.on) tr.style.opacity = '.55';
+      ob.append(tr);
+    });
     const sel = $('ad-size'); sel.textContent = '';
     a.sizes.forEach(function (z) { const o = el('option', null, z.replace('x', ' × ') + ' px'); o.value = z; sel.append(o); });
     sel.value = a.w + 'x' + a.h;
@@ -319,10 +333,21 @@
         ') and the disk\'s free space (' + gb(sp.free) + ') less a reserve of ' + gb(sp.reserve) + ' that is never used.'
       : 'Sends hold ' + gb(sp.used) + ' of the configured ' + gb(sp.configured) + '.';
   }
+  $('own-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const f = $('own-img').files[0];
+    if (!f) { $('own-msg').textContent = 'Choose the image first.'; return; }
+    if (f.size > 200 * 1024) { $('own-msg').textContent = 'The image is ' + Math.round(f.size / 1024) + ' KB; at most 200 KB.'; return; }
+    const image = await new Promise(function (ok, bad) { const r = new FileReader(); r.onload = function () { ok(r.result); }; r.onerror = bad; r.readAsDataURL(f); });
+    try {
+      await I.api('/api/admin/ads/own', { image: image, title: $('own-title').value, url: $('own-url').value });
+      $('own-form').reset(); $('own-msg').textContent = 'Added. It shows on receivers\' pages from now.'; loadAds();
+    } catch (e) { $('own-msg').textContent = e.message; }
+  });
   $('ad-save').addEventListener('click', async function () {
     try {
       const d = await I.api('/api/admin/ads', { code: $('ad-code').value, on: $('ad-on').checked, size: $('ad-size').value });
-      $('ad-msg').textContent = d.ads.on ? 'Saved. Ads show with free sends from now.' : 'Saved. Ads are off.'; await loadAds();
+      $('ad-msg').textContent = d.ads.on ? 'Saved. The network fills the slot when none of your own ads is on.' : 'Saved. The network is off.'; await loadAds();
     } catch (e) { $('ad-msg').textContent = e.message; }
   });
 

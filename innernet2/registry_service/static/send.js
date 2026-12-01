@@ -240,7 +240,7 @@
     const u = USES.filter(function (x) { return x[0] === name; })[0], i = INFO[name] || [];
     $('use-name').textContent = u ? u[1] : 'New send';
     $('new-title').textContent = i[1] || (u && name !== 'burn' ? u[1] : 'New send');
-    $('new-lede').textContent = i[2] || (u && name !== 'burn' ? u[2] : 'A file or a note, sealed on this device before it leaves. As it is, it opens once for the person with your link and your PIN, and is then destroyed.');
+    $('new-lede').textContent = i[2] || (u && name !== 'burn' ? u[2] : 'A file or a note, locked on this device. As set, it opens once with your link and PIN, then is destroyed.');
     $('what-h').textContent = i[3] || 'What are you sending?';
     $('text').placeholder = i[4] || '';
     if (i[3] && !picked) { document.querySelector('input[name=kind][value=note]').checked = true; $('file-box').hidden = true; $('note-box').hidden = false; }
@@ -420,6 +420,7 @@
   function only(g) {                                       // Sell and Seek show just their uses
     document.querySelectorAll('#recipes [data-g]').forEach(function (n) { n.hidden = !!g && n.dataset.g !== g; });
     document.body.classList.toggle('one-group', !!g);
+    const m = $('more-uses'); if (m && g) m.open = true;
   }
   // Signed in, the account page has parts: home (the tiles), machines, balance, activity and people.
   function part(name, tab) { view('account', tab || (name === 'home' ? 'home-in' : name)); AUI.show(name); }
@@ -428,7 +429,7 @@
     if (busy && h !== 'new') return;
     if (!h && signedIn()) { location.replace('#account'); return; }   // signed in, INNERNET opens on your tiles
     if (h !== 'sell' && h !== 'seek') only(null);
-    if (h === 'sends') { view('sends'); renderSent(); }
+    if (h === 'sends') { view('sends'); renderSent(); AUI.things(); }
     else if (h === 'sell') { only('sell'); view('home'); }
     else if (h === 'seek') { only('collect'); view('home'); }
     else if (h === 'account') part('home');
@@ -490,6 +491,8 @@
   }
 
   function requote() {
+    const mo = $('more-opts');                                // an option in the fold that a use turned on: show it
+    if (mo && !mo.open && ['o-summary', 'o-card', 'o-collect'].some(function (id) { return $(id).checked; })) mo.open = true;
     clearTimeout(timer);
     tidy();
     timer = setTimeout(doQuote, 200);
@@ -1031,7 +1034,7 @@
   async function renderSent() {
     const order = ['held', 'collected', 'sales', 'sends'];
     const list = (await St.sent()).sort(function (a, b) { return order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)) || b.created_at - a.created_at; });
-    $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = list.length ? '(' + list.length + ')' : ''; $('sends-n').hidden = !list.length;
+    $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = list.length ? String(list.length) : ''; $('sends-n').hidden = !list.length;
     $('sent').textContent = '';
     let section = null;
     list.forEach(function (rec) {
@@ -1299,10 +1302,15 @@
     if (lim.paid.on) {
       const L = lim.paid.levels;
       const lv = $('levels'); lv.textContent = '';
+      const det = el('details', null, 'lv'), sum = el('summary');
+      sum.append(el('b', 'Free'), ' · ', el('b', 'Standard ' + St.usdc(L.standard)), ' · ', el('b', 'Advanced ' + St.usdc(L.advanced) + ' USDC'), el('span', 'What each includes'));
+      det.append(sum);
+      const rows = el('div', null, 'lv-rows');
       [['Free', 'Up to ' + round(lim.max_bytes) + ', one opening, kept 7 days.'],
        ['Standard, ' + St.usdc(L.standard) + ' USDC', 'Up to ' + round(lim.paid.max_bytes) + ', kept 30 days, your rules for who and when.'],
-       ['Advanced, ' + St.usdc(L.advanced) + ' USDC', 'Several people, approvals, collecting or proof.']].forEach(function (x) { const d = el('div'); d.append(el('b', x[0]), el('span', x[1])); lv.append(d); });
-      lv.append(el('p', 'Keeping longer than 30 days: ' + St.usdc(L.keep_gb_month) + ' USDC per GB per month, at least ' + St.usdc(L.keep_min_month) + '. You see the exact price before you pay.'));
+       ['Advanced, ' + St.usdc(L.advanced) + ' USDC', 'Several people, approvals, collecting or proof.']].forEach(function (x) { const d = el('div'); d.append(el('b', x[0]), el('span', x[1])); rows.append(d); });
+      rows.append(el('p', 'Keeping longer than 30 days: ' + St.usdc(L.keep_gb_month) + ' USDC per GB per month, at least ' + St.usdc(L.keep_min_month) + '. The exact price shows as you choose.'));
+      det.append(rows); lv.append(det);
       $('levels').hidden = false;
     }
     document.querySelectorAll('.price[data-p]').forEach(function (b) { const t = lim.paid.tier[b.dataset.p]; b.textContent = t === 2 ? 'Advanced' : t === 1 ? 'Standard' : 'included'; b.classList.toggle('adv', t === 2); });
@@ -1348,12 +1356,24 @@
       if ($('fmt-view').hidden) preview(); else { $('fmt-view').hidden = true; $('fmt-preview').textContent = 'Preview'; }
     });
     $('form').addEventListener('input', requote);
-    GROUPS.forEach(function (g) {
+    const moreUses = el('details', null, 'more-uses'); moreUses.id = 'more-uses';
+    const moreSum = el('summary'); moreUses.append(moreSum);
+    let moreN = 0;
+    GROUPS.forEach(function (g, i) {
       const grid = el('div', null, 'uses');
       USES.forEach(function (u) { if ((INFO[u[0]] || ['send'])[0] !== g[0]) return; const b = el('button', null, 'use'); b.type = 'button'; b.dataset.r = u[0]; b.append(el('strong', u[1]), el('span', u[2])); grid.append(b); });
       const hd = el('h2', g[1], 'grp'); hd.id = 'grp-' + g[0]; hd.dataset.g = grid.dataset.g = g[0];
-      $('recipes').append(hd, grid);
+      if (i === 0) $('recipes').append(grid);                      // the everyday uses, under "Popular"
+      else { moreUses.append(hd, grid); moreN += grid.children.length; }
     });
+    moreSum.textContent = 'More ways to use it (' + moreN + ')';
+    $('recipes').append(moreUses);
+    function quickKind(k) {                                       // the hero buttons: a free one-time send, as a file or a note
+      choose('burn');
+      setTimeout(function () { const s = Array.prototype.find.call(document.querySelectorAll('#q-fields .seg span'), function (x) { return x.textContent === (k === 'note' ? 'A note' : 'A file'); }); if (s) s.click(); }, 0);
+    }
+    $('hero-file').addEventListener('click', function () { quickKind('file'); });
+    $('hero-note').addEventListener('click', function () { quickKind('note'); });
     $('exp').addEventListener('click', async function () { St.download('innernet-send-backup.json', new Blob([JSON.stringify({ type: 'innernet-send-backup/1', sent: await St.sent() })], { type: 'application/json' })); });
     $('imp').addEventListener('change', async function () {
       try {

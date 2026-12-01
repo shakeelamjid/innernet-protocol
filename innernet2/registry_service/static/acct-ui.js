@@ -14,7 +14,7 @@
     const me = A.me(), b = $('nav-account');
     b.textContent = me ? (me.kind === 'person' ? '@' + me.name : me.name) : 'Sign in';
     b.classList.toggle('on-acct', !!me);
-    const up = $('nav-signup'); if (up) up.hidden = !!me;
+    const up = $('nav-signup'); if (up) up.hidden = true;        // the sign-in page has Create account too
     const offer = $('acct-offer'); if (offer) offer.hidden = !!me;
     ['nav-home-in', 'nav-machines'].forEach(function (id) { const a = $(id); if (a) a.hidden = !me; });
   }
@@ -420,7 +420,7 @@
     $('who-name').textContent = me.display;
     $('who-line').textContent = (me.kind === 'person' ? 'Personal account @' + me.name : me.kind === 'company' ? 'Company account ' + me.name + (me.verified ? ' ✓ proven' : ' (record not found)') : 'Member ' + me.name) + ' · since ' + St.when(me.created).replace(/,[^,]*$/, '');
     $('who-lock').hidden = A.unlocked();
-    await Promise.all([linkCard(), machines().catch(function (e) { say('mach-msg', e.message, true); }), balance().catch(function (e) { say('bal-msg', e.message, true); }), things(), company().catch(function (e) { say('co-msg', e.message, true); })]);
+    await Promise.all([linkCard(), machines().catch(function (e) { say('mach-msg', e.message, true); }), balance().catch(function (e) { say('bal-msg', e.message, true); }), company().catch(function (e) { say('co-msg', e.message, true); })]);
   }
 
   const BASE = location.pathname.replace(/\/send(\/.*)?$/, '');
@@ -508,6 +508,7 @@
 
   window.InnernetAcctUI = {
     start: function (h) { hooks = Object.assign(hooks, h || {}); bindOut(); bindIn(); setNav(); },
-    render: render, setNav: setNav, signup: signup, show: show
+    render: render, setNav: setNav, signup: signup, show: show,
+    things: function () { const me = A.me(); $('ac-things').hidden = !me; if (me) return things(); }
   };
 })();

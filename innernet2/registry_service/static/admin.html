@@ -90,13 +90,24 @@
         </section>
 
         <section class="tabpanel" data-panel="ads" hidden>
-          <h3 class="price-h">Ads with free sends</h3>
+          <h3 class="price-h">Ads on the receiver's page</h3>
           <p class="dim" id="ad-origin"></p>
+          <h3 class="price-h">Your own ads</h3>
+          <p class="dim">Shown first, in turn, while at least one is on. One image of 300 × 250 pixels (PNG, JPEG or WebP, at most 200 KB), a headline and the https link it opens. No script runs in them.</p>
+          <div class="tbl-wrap"><table class="adm"><thead><tr><th></th><th>Ad</th><th>Views</th><th>Clicks</th><th></th></tr></thead><tbody id="own-ads"></tbody></table></div>
+          <form class="term-form" id="own-form">
+            <label class="label" for="own-img">Image<input class="field" id="own-img" type="file" accept="image/png,image/jpeg,image/webp"></label>
+            <label class="label" for="own-title">Headline<input class="field" id="own-title" maxlength="60" placeholder="Total Nutrition premixes"></label>
+            <label class="label" for="own-url">Link<input class="field mono" id="own-url" placeholder="https://"></label>
+            <div class="toolbar"><button class="btn btn-light" type="submit">Add ad</button><span class="spacer"></span><span id="own-msg" class="msg" role="status"></span></div>
+          </form>
+          <h3 class="price-h">Ad network</h3>
+          <p class="dim">Fills the slot when none of your own ads is on.</p>
           <label class="label" for="ad-code">Ad code from your ad network (HTML, as they give it)</label>
           <textarea class="field area mono" id="ad-code" rows="8" spellcheck="false"></textarea>
           <div class="term-form">
             <label class="label" for="ad-size">Size of the box<select class="field" id="ad-size"></select></label>
-            <label class="check" for="ad-on"><input type="checkbox" id="ad-on"> Show ads with free sends</label>
+            <label class="check" for="ad-on"><input type="checkbox" id="ad-on"> Use the ad network</label>
           </div>
           <div class="toolbar"><button class="btn btn-light" type="button" id="ad-save">Save</button><span class="spacer"></span><span id="ad-msg" class="msg" role="status"></span></div>
           <p class="dim" id="ad-count"></p>

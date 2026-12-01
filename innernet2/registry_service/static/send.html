@@ -25,16 +25,14 @@
       <nav class="app-nav" aria-label="Send">
         <a href="#account" id="nav-home-in" hidden>Home</a>
         <a href="#new" id="nav-new">New send</a>
-        <a href="#sends" id="nav-sends">Your sends</a>
+        <a href="#sends" id="nav-sends">Your sends <b id="sends-n" class="nav-n" hidden></b></a>
         <a href="#team" id="nav-team" hidden>Company <b id="nav-team-n" class="nav-n" hidden></b></a>
         <a href="#machines" id="nav-machines" hidden>Machines</a>
-        <a href="#home" id="nav-home">All uses</a>
+        <a href="#home" id="nav-home" hidden>All uses</a>
       </nav>
       <a class="btn btn-sm acct-btn" href="#account" id="nav-account">Sign in</a>
-      <a class="btn btn-sm btn-light acct-btn" href="#signup" id="nav-signup">Create account</a>
+      <a class="btn btn-sm btn-light acct-btn" href="#signup" id="nav-signup" hidden>Create account</a>
       <span class="spacer"></span>
-      <a class="btn btn-sm nav-wide" href="/terms/">Terms</a>
-      <a class="btn btn-sm nav-wide" href="/">About INNERNET</a>
     </div>
   </header>
   <main>
@@ -47,29 +45,19 @@
         <p class="msg" id="resume-msg"></p>
       </div>
       <div data-view="home">
-        <div class="head"><div>
-          <h1>INNERNET Send</h1>
-          <p>Seal a file, a note or a form on your device and decide who opens it, when, and what comes back to you. No account needed; sign in to keep a record of your sends and pay from a balance. A plain send is free; everything else has a price in USDC shown before you pay. Selling costs nothing upfront.</p>
-          <p class="note">Early release, not yet audited. Do not rely on it for anything you cannot afford to lose.</p>
-        </div></div>
-        <div class="app-start">
-          <a class="btn btn-light" href="#new">New send</a>
-          <a class="btn" href="#sends">Your sends <span id="sends-n"></span></a>
-        </div>
+        <section class="hero-send">
+          <h1>Send anything, sealed.</h1>
+          <p>Only the person you choose can open it. It is locked on your device before it leaves; we carry it and cannot read it. Free up to 50 MB, no account needed.</p>
+          <div class="hero-acts">
+            <button class="btn btn-light btn-lg" type="button" id="hero-file">Send a file</button>
+            <button class="btn btn-lg" type="button" id="hero-note">Write a note</button>
+          </div>
+        </section>
         <div class="acct-offer" id="acct-offer">
-          <a class="acct-card" href="#signup">
-            <strong>For you</strong>
-            <span>Pick a username such as @asma. Your sends follow you to every device, you see when they are opened, and you pay from a balance instead of each time.</span>
-            <em class="btn btn-light btn-sm">Create a personal account</em>
-          </a>
-          <a class="acct-card" href="#signup-company">
-            <strong>For your company</strong>
-            <span>Your website is your name, proved with one DNS record. Add your people as name@yourcompany.com, pay for them from one balance, and set limits for each.</span>
-            <em class="btn btn-light btn-sm">Create a company account</em>
-          </a>
-          <p class="dim acct-already">Already have one? <a href="#account">Sign in</a>. Sending stays free without an account.</p>
+          <p><strong>Free account.</strong> Your sends on every device, see when they are opened, pay from a balance. Companies add their people under their own domain.</p>
+          <div class="acct-offer-acts"><a class="btn btn-sm btn-light" href="#signup">Create account</a><a class="btn btn-sm" href="#signup-company">For companies</a><a class="btn btn-sm" href="#account">Sign in</a></div>
         </div>
-        <p class="dim start-from">Or start from what you want to do:</p>
+        <h2 class="start-from">Popular</h2>
         <div id="recipes"></div>
         <section class="tally" id="tally" hidden aria-label="INNERNET Send so far">
         <div><strong id="t-sent">0</strong><span>sealed and sent</span></div>
@@ -83,7 +71,7 @@
         <p class="usebar"><span id="use-name">New send</span> <a href="#home">Choose another use</a></p>
         <div class="head"><div>
           <h1 id="new-title">New send</h1>
-          <p id="new-lede">A file or a note, sealed on this device before it leaves. As it is, it opens once for the person with your link and your PIN, and is then destroyed.</p>
+          <p id="new-lede">A file or a note, locked on this device. As set, it opens once with your link and PIN, then is destroyed.</p>
         </div></div>
       <div class="levels" id="levels" hidden></div>
       <form class="card frame step quick" id="quick" hidden novalidate>
@@ -127,6 +115,7 @@
           <input id="from" class="field" maxlength="60" autocomplete="name">
           <label class="label" for="note">A line shown before opening (optional)</label>
           <input id="note" class="field" maxlength="200" autocomplete="off">
+          <details class="more-opts" id="more-opts"><summary>More options <span>A summary, a card design, or a form others fill in</span></summary>
           <div class="addons one paid">
               <div class="addon">
                 <label class="check"><input id="o-summary" type="checkbox"><span><strong>A summary anyone with the link can read</strong><b class="price" data-p="summary"></b></span></label>
@@ -156,6 +145,7 @@
                   <p class="note">If you set a "not before" time in step 3, everything added stays closed until then, to you as well, and nothing can be added after it.</p></div>
               </div>
           </div>
+          </details>
         </section>
         <section class="card frame step wz" data-title="Lock">
           <h2>How is it locked?</h2>
@@ -396,8 +386,8 @@
       </section>
 
       <section class="card frame step" id="done" hidden>
-        <h2>Sealed and stored</h2>
-        <p id="done-lede">Send the link any way you like. Tell the PIN by phone or in person, not in the same message as the link.</p>
+        <h2 class="done-h"><span class="done-tick" aria-hidden="true">✓</span> Ready to send</h2>
+        <p id="done-lede">Send the link any way you like. Tell the PIN another way: by phone or in person.</p>
         <div id="one-link" class="share-box">
           <label class="label" for="link">Send this link to the receiver</label>
           <div class="copyable"><code id="link"></code></div>
@@ -421,9 +411,7 @@
           <button class="btn btn-sm" type="button" data-native hidden>Share PIN…</button>
           <a class="btn btn-sm" data-to="sms">Text message</a>
         </div>
-        <p class="note">Send the PIN another way than the link: a call, a text, or in person. Anyone with both can open it.</p>
         </div>
-        <div id="done-film"></div>
         <details class="senderkey private">
           <summary><strong>Your private sender key</strong> <span>For you only. Never send it: it can pause, change or delete this send.</span></summary>
           <p class="note">It is already saved in this browser under "Your sends". Keep a copy to control this send from another device. It cannot open the file.</p>
@@ -434,12 +422,15 @@
         <div class="stored" id="stored">
           <h3>What you set</h3>
           <ul class="plain" id="set-lines"></ul>
+          <details class="fold-sm how-safe"><summary>How it is protected</summary>
+          <div id="done-film"></div>
           <h3 id="key-parts-h">The key is in three parts. All three are needed.</h3>
           <ul class="keys">
             <li><strong>Link secret</strong><span>inside your link, after the # sign. It never reached our server.</span></li>
             <li><strong>PIN</strong><span>only you know it, until you tell the receiver.</span></li>
             <li><strong>Keeper part</strong><span>with the keeper, which holds the sealed parts and cannot read them. Released only as your rules allow, then deleted.</span></li>
           </ul>
+          </details>
         </div>
         <p class="acct-nudge" id="done-acct" hidden>This send lives only in this browser. <a href="#signup">Create a free account</a> to keep it on every device and see when it is opened.</p>
         <div class="actions"><button class="btn" id="again" type="button">Send another</button></div>
@@ -588,12 +579,6 @@
             </div>
           </section>
 
-          <section class="card frame step" id="ac-things" data-part="home">
-            <h2>Your things</h2>
-            <p class="note">Everything sent while signed in, with what you can do now. Links and PINs are under <a href="#sends">Your sends</a>.</p>
-            <div class="things" id="things"></div>
-          </section>
-
           <section class="card frame step" id="ac-machines" data-part="machines">
             <p class="note">Computers you share with INNERNET. Change what each one shares, pause it or delete it here: you do not need its terminal again. Deleting takes INNERNET off the machine completely.</p>
             <div class="tbl-wrap"><table class="adm mach"><thead><tr><th>Machine</th><th>State</th><th>Uptime 7d</th><th>Earned 30d</th><th></th></tr></thead><tbody id="mach-list"></tbody></table></div>
@@ -721,6 +706,11 @@
           <div class="actions"><button class="btn btn-light" type="button" id="mk-no">I was sent this by mistake</button><button class="btn" type="button" id="mk-take">This is my send: add its controls here</button></div>
         </div>
         <p class="msg" id="key-msg" role="status"></p>
+          <section class="card frame step" id="ac-things" hidden>
+            <h2>In your account</h2>
+            <p class="note">Everything sent while signed in, on every device, with what you can do now.</p>
+            <div class="things" id="things"></div>
+          </section>
         <p class="notice" id="sent-empty">Nothing here yet. Sends appear here after you make them, or when you open a sender key link.</p>
       <section class="card frame step" id="sent-card" hidden>
         <h2>On record</h2>
@@ -733,5 +723,12 @@
 
     </div>
   </main>
+  <footer class="app-foot">
+    <div class="wrap">
+      <span>INNERNET · open source · early release, not yet audited</span>
+      <span class="spacer"></span>
+      <a href="/terms/">Terms</a><a href="/terms/#report">Report a send</a><a href="/">About INNERNET</a>
+    </div>
+  </footer>
 </body>
 </html>

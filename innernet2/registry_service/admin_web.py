@@ -289,7 +289,7 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
     @app.get(P + "/api/admin/ads")
     def ads_get(request: Request):
         admin_session(request)
-        return {"ads": app.state.send_ads(), "space": app.state.send_space()}
+        return {"ads": app.state.send_ads(), "space": app.state.send_space(), "booked": app.state.send_ad_book.admin_list()}
 
     @app.post(P + "/api/admin/ads")
     async def ads_set(request: Request):
@@ -299,6 +299,32 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
         out = app.state.send_set_ads(data.get("code", ""), bool(data.get("on")), str(data.get("size") or "300x250"))
         log("ads", "send", f"{'on' if out['on'] else 'off'}, {out['w']}x{out['h']}, {len(out['code'])} characters of code", request)
         return {"ads": out}
+
+    @app.post(P + "/api/admin/ads/own")
+    async def ad_add(request: Request):
+        """Add one of your own ads: a 300 x 250 image, a headline and an https link. It is on at once."""
+        guard(request)
+        admin_session(request)
+        raw = await request.body()
+        if len(raw) > 600 << 10:
+            raise HTTPException(413, "request too large")
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            raise HTTPException(422, "not JSON") from None
+        out = app.state.send_ad_book.add(data if isinstance(data, dict) else {})
+        log("ads", "send", f"added own ad {out['id']}: {out['title'][:60]} -> {out['url'][:120]}", request)
+        return {"ad": out}
+
+    @app.post(P + "/api/admin/ads/own/{cid}")
+    async def ad_change(cid: str, request: Request):
+        """Switch one of your own ads on or off, or delete it."""
+        guard(request)
+        admin_session(request)
+        action = str((await body_json(request)).get("action") or "")
+        out = app.state.send_ad_book.change(cid, action)
+        log("ads", "send", f"{action} own ad {cid}", request)
+        return {"ad": out}
 
     @app.get(P + "/api/admin/accounts")
     def accounts_view(request: Request):

@@ -104,11 +104,13 @@
         <form id="form" novalidate>
           <label class="label" for="pin">PIN from the sender</label>
           <input id="pin" class="field code-input" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}|[0-9A-Za-z -]{10,14}">
-          <div id="shield"></div>
-          <div class="actions"><button class="btn btn-light" id="go" type="submit">Open</button></div>
+          <div class="actions"><button class="btn btn-light btn-lg" id="go" type="submit">Open</button></div>
         </form>
         <p class="msg" id="msg" role="status"></p>
+        <details class="fold-sm how-safe"><summary>How this is protected</summary><div id="shield"></div></details>
       </section>
+
+      <aside class="ad-slot" id="ad-slot" hidden aria-label="Advertisement"><span class="ad-label">Advertisement</span></aside>
 
       <section class="card frame step" id="work" hidden>
         <h2>Opening on this device</h2>
@@ -172,5 +174,12 @@
       </section>
     </div>
   </main>
+  <footer class="app-foot">
+    <div class="wrap">
+      <span>INNERNET · sealed on the sender's device, opened only on yours</span>
+      <span class="spacer"></span>
+      <a href="/terms/">Terms</a><a href="/terms/#report">Report this</a><a href="/">About INNERNET</a>
+    </div>
+  </footer>
 </body>
 </html>

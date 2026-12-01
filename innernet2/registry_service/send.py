@@ -967,12 +967,12 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     ad_origin = getattr(settings, "ad_origin", "")
     AD_SIZES = ((300, 250), (320, 100), (468, 60), (728, 90), (336, 280), (300, 600))
 
+    ads_box: dict = {}
+
     def ad() -> dict | None:
-        """The ad box shown with free sends: a frame from the separate ad address, which cannot reach this page."""
-        a = kv("ads")
-        if not (ad_origin and a and a.get("on") and a.get("code")):
-            return None
-        return {"src": ad_origin + api + "/ad-frame", "w": a.get("w", 300), "h": a.get("h", 250)}
+        """The ad slot on the receiver's page of a free send: a frame from the separate ad address, which cannot reach
+        this page. A booked ad when one is live (ads.py), else the ad network's code, else nothing."""
+        return ads_box["m"].slot() if "m" in ads_box else None
 
     def ads_state() -> dict:
         a = kv("ads") or {}
@@ -993,7 +993,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(409, "set INNERNET_SEND_AD_ORIGIN first: ads are only ever served from their own separate address")
         if on and not code.strip():
             raise HTTPException(422, "paste the ad code from your ad network first")
-        kv_set("ads", {"code": code, "on": bool(on), "w": w, "h": h})
+        kv_set("ads", {**(kv("ads") or {}), "code": code, "on": bool(on), "w": w, "h": h})
         return ads_state()
 
     app.state.send_ads = ads_state
@@ -1004,17 +1004,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     def ad_frame(request: Request):
         """The ad network's code, on the separate ad address only. The app's pages frame it in a sandbox; being another
         address, it cannot read them, their storage, their links, PINs or files."""
-        host = request.headers.get("host", "").lower()
-        a = kv("ads") or {}
-        if not ad_origin or host != ad_origin.split("://", 1)[1] or not a.get("on") or not a.get("code"):
-            raise HTTPException(404, "no ad")
-        kv_set("ads_shown", kv("ads_shown", 0) + 1)
-        page = ('<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
-                '<meta name="referrer" content="no-referrer"><title>Advertisement</title>'
-                '<style>html,body{margin:0;padding:0;background:transparent;overflow:hidden}</style></head><body>' + a["code"] + '</body></html>')
-        return Response(page, media_type="text/html", headers={
-            "Content-Security-Policy": f"frame-ancestors {settings.origin}",
-            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+        return ads_box["m"].frame(request, request.query_params.get("k", ""), lambda: kv_set("ads_shown", kv("ads_shown", 0) + 1))
 
     def rules(r: dict) -> dict:
         return {"expires_at": r["expires_at"], "fade": bool(r["half_life"]), "half_life": r["half_life"],
@@ -2338,6 +2328,10 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                                 money=SimpleNamespace(payto=lambda: payto, unique=unique, pay_info=pay_info, find_payment=find_payment))
     acc_api = P + "/acct/api"
     app.state.accounts = acc
+    from . import ads as ads_mod
+    ads_box["m"] = ads_mod.register(app, store=store, settings=settings, api=api, client_ip=client_ip, limiter=limiter, kv=kv,
+                                    ad_origin=ad_origin)
+    app.state.send_ad_book = ads_box["m"]
 
     def mine(request: Request, fid: str) -> tuple[dict, dict]:
         """A send of the signed-in account, or of a member of the signed-in company."""

@@ -609,6 +609,38 @@ def test_ads_run_only_on_their_own_address_and_only_with_free_sends(tmp_path, mo
     assert "ad" not in info(client, sold).json() or info(client, sold).json()["ad"] is None
     client.post("/registry/api/admin/ads", json={"on": False, "code": code, "size": "320x100"}, headers=H)
     assert info(client, free).json()["ad"] is None and client.get("/registry/send/api/ad-frame", headers=AD).status_code == 404
+    # the operator's own ads: shown first, in turn, with no script; views and clicks counted; the network fills in
+    import base64 as _b
+    png = "data:image/png;base64," + _b.b64encode(b"\x89PNG\r\n\x1a\n" + b"\0" * 64).decode()
+    OWN = "/registry/api/admin/ads/own"
+    assert client.post(OWN, json={"image": png, "title": "Hi", "url": "https://shop.example.com"}, headers=H).status_code == 422
+    assert client.post(OWN, json={"image": png, "title": "Premixes", "url": "http://shop.example.com"}, headers=H).status_code == 422
+    fake = "data:image/png;base64," + _b.b64encode(b"<script>").decode()
+    assert client.post(OWN, json={"image": fake, "title": "Premixes", "url": "https://shop.example.com"}, headers=H).status_code == 422
+    assert TestClient(client.app, base_url=ORIGIN).post(OWN, json={"image": png, "title": "Premixes", "url": "https://shop.example.com/x"},
+                                                       headers=H).status_code == 401           # admins only
+    own = client.post(OWN, json={"image": png, "title": "Premixes <b>now</b>", "url": "https://shop.example.com/x"}, headers=H)
+    assert own.status_code == 422                                                                  # no markup in a headline
+    own = client.post(OWN, json={"image": png, "title": "Total Nutrition premixes", "url": "https://shop.example.com/x?a=1"}, headers=H).json()["ad"]
+    box = info(client, free).json()["ad"]
+    assert box == {"src": "https://ads.innernetcorp.test/registry/send/api/ad-frame?k=own", "w": 300, "h": 250}
+    f = client.get("/registry/send/api/ad-frame?k=own", headers=AD)
+    assert f.status_code == 200 and "Total Nutrition premixes" in f.text and "<script" not in f.text and png in f.text
+    assert f.headers["content-security-policy"].startswith("default-src 'none'; img-src data:") and f"frame-ancestors {ORIGIN}" in f.headers["content-security-policy"]
+    assert client.get(f"/registry/send/api/ad-click/{own['id']}").status_code == 404           # only on the ad address
+    c = client.get(f"/registry/send/api/ad-click/{own['id']}", headers=AD, follow_redirects=False)
+    assert c.status_code == 302 and c.headers["location"] == "https://shop.example.com/x?a=1"
+    row = client.get("/registry/api/admin/ads").json()["booked"][0]
+    assert (row["shown"], row["clicks"], row["on"]) == (1, 1, True)
+    assert "ad" not in info(client, sold).json() or info(client, sold).json()["ad"] is None    # never on a paid send
+    client.post(OWN + "/" + own["id"], json={"action": "off"}, headers=H)
+    assert info(client, free).json()["ad"] is None                                                 # off, and no network
+    client.post("/registry/api/admin/ads", json={"on": True, "code": code, "size": "320x100"}, headers=H)
+    assert info(client, free).json()["ad"]["src"].endswith("/ad-frame")                            # the network fills in
+    client.post(OWN + "/" + own["id"], json={"action": "on"}, headers=H)
+    assert info(client, free).json()["ad"]["src"].endswith("?k=own")
+    client.post(OWN + "/" + own["id"], json={"action": "delete"}, headers=H)
+    assert client.get("/registry/api/admin/ads").json()["booked"] == []
 
 
 def test_the_store_never_takes_the_disks_reserve(tmp_path, monkeypatch):
