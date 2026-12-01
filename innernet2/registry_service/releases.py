@@ -50,6 +50,13 @@ class Releases:
                 self._latest = (time.time(), tag)
         return tag or self._latest[1]
 
+    def latest_file_url(self, name: str) -> str | None:
+        """The newest release's file, resolved by GitHub itself (no API call, no rate limit, no cache here).
+        Releases are published as the repository's latest release for this to point at them."""
+        if not FILES.match(name):
+            return None
+        return f"https://github.com/{self.repo}/releases/latest/download/{name}"
+
     def file_url(self, tag: str, name: str) -> str | None:
         if not TAG.match(tag) or not FILES.match(name):
             return None
