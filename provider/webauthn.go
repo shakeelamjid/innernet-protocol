@@ -199,6 +199,11 @@ type passkeyAuth struct {
 	AuthData  string `json:"authenticator_data"`
 	Client    string `json:"client_data"`
 	Signature string `json:"signature"`
+	// Kind "account": confirmed in an INNERNET account, signed by the account's machine key (Ed25519, hex).
+	Kind    string `json:"kind"`
+	Account string `json:"account"`
+	Key     string `json:"key"`
+	Sig     string `json:"sig"`
 }
 
 // verifyAssertion checks that the passkey signed challenge: the signature over

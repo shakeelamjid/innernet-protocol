@@ -18,61 +18,12 @@ irm https://innernetcorp.com/install.ps1 | iex
 
 The installers find the newest `provider-v*` release through the GitHub API, or, when that is unavailable or rate-limited, from `provider/LATEST` in the repository (update that file with every release). They download the build for your system and refuse to install if its SHA-256 does not match `SHA256SUMS` in the same release. Signed releases (so a compromised GitHub account cannot ship a bad binary) are planned. You can also build from source with Go 1.23+: `cd provider && go build -o innernet-provider .`
 
-## The desktop app
+## No desktop app
 
-The same program with a window, for people who do not use a terminal. Downloads (from the newest release, through
-`/registry/dl/latest/<file>`):
-
-| System | File | First open |
-|---|---|---|
-| Windows | `INNERNET-Setup-windows-x64.exe` | Installs for this user, no admin; SmartScreen: More info, Run anyway |
-| macOS 11.3+ (Universal: Apple silicon and Intel) | `INNERNET-macOS.dmg` (drag to Applications); `INNERNET-macOS.zip` for updates | System Settings, Privacy & Security, Open Anyway |
-| Linux | `INNERNET-linux-amd64.tar.gz` / `-arm64` | `./install-linux.sh`: `~/.local/bin`, menu entry, icon |
-
-The app is built with `-X main.flavor=app`: opened without arguments it runs `innernet-provider app`, which serves on
-`127.0.0.1:47827` (a fixed port, so the window's origin and its browser storage stay the same between launches; any
-free port if it is taken) and opens an app window in Edge, Chrome or Brave, or a browser tab.
-
-**One window, the whole INNERNET app.** The window opens on the INNERNET site, passed through this program: sign in or
-create an account first, then New send, Sell, Seek, Your sends, Company, My machines (in the account) and This machine
-(`/machine/`, served by the program). Because the site and the machine page share one origin, one sign-in covers both.
-Only the INNERNET site is reachable through it; the program rewrites the Origin and Referer of the window's calls to the
-site's, keeps its own window token to itself, and drops HSTS and upgrade-insecure-requests for the local address.
-The window's own page and API (`/machine/`, `/api/`) need the token handed to the window once (cookie), the checked
-host name, and a custom header on every change. Its buttons run the terminal commands (`start --mode terminal`,
-`status`, `pause`, `resume`, `service install`, `update`), so the window and the terminal always do the same. The window
-closes itself 90 seconds after its pages are gone; the background service keeps serving. One window per computer.
-
-**This machine.** Signed in, "Add this machine to @name" adds it to the account in one click (the machine signs a link
-request; the window answers it with the account session). A machine whose settings are saved but which the network
-does not know yet ("not applied") shows "Finish setting up" with its answers filled in.
-
-**macOS.** A native Mac app: `pack/mac/INNERNET.swift` is the app's main program, a window with WKWebView (Safari's
-engine), its own menu (Edit for copy and paste, View, Window) and Dock icon. It starts the INNERNET program
-(`Contents/MacOS/innernet-app app --no-window`, with `INNERNET_SHELL=1`), shows the address it prints, uses the Mac open
-and save panels for files, opens other sites in the default browser, and stops the program when the app quits. Opened
-from anywhere but Applications it asks to move itself there. Built on a Mac by `pack/build-mac.sh` (Go for both
-processors and Swift for both, joined with `lipo`), signed ad-hoc, packed as `INNERNET-macOS.dmg` (with a link to
-Applications) and `INNERNET-macOS.zip` (what Update now installs: it replaces the app in place and reopens it). With the
-GitHub secrets `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD` (Developer ID) and `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`,
-`APPLE_API_ISSUER` (notarisation) the app and the disk image are signed with the hardened runtime and notarised.
-Through the window the site's Secure cookies are kept as plain cookies of 127.0.0.1 (renamed `inh_…`/`ins_…`) and
-renamed back on the way to the site, so sign-in works in any engine.
-
-Setup in the window: a form (name, storage, bandwidth a month, wallet on Base, the provider terms) and **Set up
-this machine**. The window runs `start --mode terminal --yes --service --wallet …` with those answers. When the wallet
-has no payout contract yet, the window opens the payout page (QR for a phone wallet, or a browser wallet) and goes on
-by itself once the contract exists. The network is the one the registry takes payments on (`/v1/config`); when it takes
-both, a box chooses the test network. "Change what you share" opens the same form and signs again. Remove from account
-is in the Account box; Your account opens the account's machine list.
-
-Terminal: `innernet-provider start` signs in the same way (it prints the page and a code; open it on any device, also
-over SSH), then asks what to share. `signin` and `signout` do only that step. `start --mode web` (the old website setup
-with a passkey) is still there for old installs, no longer the default.
-
-Updates: the app updates itself to the `innernet-app-<os>-<arch>` file of the newest release, except on macOS, where
-the bundle is replaced from the download page. Builds: `provider/pack/build.sh` (NSIS for the Windows installer,
-`rcodesign` for the ad-hoc macOS signature), run by the release workflow. Not signed by Microsoft or notarised by Apple.
+There is no desktop app any more (v0.9.0). A machine is added with the one command above; it shows a link, and
+everything else is chosen in the person's INNERNET account in the browser: what the machine shares, the payout wallet,
+and later every change, pause and removal. The `app` command is still in the program for old installs and is no longer
+built or published as a separate download.
 
 ## Set up with one command
 
@@ -89,25 +40,46 @@ The installer starts setup by itself (`INNERNET_NO_START=1` installs only). You 
    When the firewall and the router cannot open the port, `start` falls back to the HTTPS tunnel by itself (relays only with `--via relay`; no traffic goes through a relay otherwise). The setup page says why and offers **Test again**; in the waiting terminal `r` + Enter does the same. The setup page also says why VPN exit is off when it is.
 
    **Port keeper.** While serving, the machine checks its port every 10 minutes (`INNERNET_PORT_CHECK_SEC`), after every network change and whenever the registry reports it could not reach it. The registry dials the port back; if that fails, the machine asks the router again (NAT-PMP, UPnP) and tests once more, and falls back to the HTTPS tunnel if the port stays closed. On the tunnel it keeps trying, and goes back to the direct connection as soon as the registry reaches the port. Each switch restarts the service with the new path and is announced to the registry at once. A router without NAT-PMP/UPnP, an address shared by the internet provider (CGNAT) or a VPN cannot be opened from the machine; there the tunnel stays.
-2. **Website.** Setup finishes on the website; the terminal asks nothing more (agents and power users: `--mode terminal` or `--yes`).
+2. **The link.** The terminal prints a link such as `https://innernetcorp.com/registry/send#add=K7QM-4XPA` with three
+   short steps, and waits; it asks nothing else (agents and scripts: `--mode terminal` or `--yes`). Open the link on any
+   device, sign in to an INNERNET account (or create one) and press **Add this machine**. The code proves you are at the
+   machine; it lives while the terminal waits (renewed on every check-in, at most 24 hours) and dies 30 minutes after.
 
-**Machine code.** Every machine has a code such as `K7QM-4XPA-2RHT-9WCN` that stays the same until you run `innernet-provider rekey`; `innernet-provider code` shows it. Enter it at `innernetcorp.com/registry/claim` from any browser: while `start` is waiting it opens the setup, otherwise it adds a passkey and opens your dashboard. Only its SHA-256 is sent to the registry, by the machine itself. Keep it private; it cannot change your listing or payout without your passkey.
+**In the browser.** The settings page shows what the machine found. Choose what it shares (storage, relay, VPN exit,
+hours), connect the wallet that receives your earnings (it finds your payout contract or creates it with one approval),
+optionally back up the machine's key with a passphrase, agree to the terms and press **Apply**. Prices are not asked:
+every machine uses the registry's price list, and the registry replaces any prices sent. The background service is always
+installed.
 
-**Website.** If the machine code cannot be registered, the terminal prints a one-time code such as `K7QM-4XPA` and a link to `innernetcorp.com/registry/claim`. On the website the person enters the code, adds a passkey (this becomes their login), checks the detected values, picks services and prices, creates the payout contract with their own wallet, chooses a key backup passphrase and whether the machine keeps serving after a restart, agrees to the terms and presses **Apply**, which asks for the passkey.
+**The account's machine key, and what the machine checks.** When you sign in, your browser makes an Ed25519 key from the
+account's vault key (HKDF-SHA256, info `INNERNET machine control v1`), so it is the same on every device you sign in on,
+and the registry never has it; the browser tells the registry its public half (`ctl_pub`). Apply builds one REG-1-SETUP
+object (`version`, `provider`, `offer`, `service`, `account`, `owner_key`, optional `backup`, `nonce`, `issued_at`); the
+browser checks it is what was chosen and signs `INNERnet/REG-1/setup-offer\0` ‖ canonical JSON with that key. The
+registry checks the signature, then hands the machine the object and `{"kind":"account","account","key","sig"}`. The
+machine verifies the signature itself, refuses another machine's setup, one older than 2 hours or one already applied,
+and only then signs its descriptor with its own key. While its terminal is open it keeps the account's key
+(`owner.json`); from then on it accepts settings and commands only when that key signed them. To give a machine to
+another account, run the command on it again (`start --again`).
 
-**What the passkey signs, and what the machine checks.** Apply builds one REG-1-SETUP object (`version`, `provider`, `offer`, `service`, optional `backup`, `nonce`, `issued_at`); the passkey signs SHA-256(`INNERnet/REG-1/setup-offer\0` ‖ canonical JSON). The registry checks the passkey too, then hands the machine the object and the WebAuthn assertion. The machine recomputes the hash, verifies the assertion itself (ES256, EdDSA or RS256) against the passkey's public key, refuses another machine's setup, one older than 2 hours, or one already applied, and only then signs the descriptor with its own key. It remembers the passkeys that confirmed a setup while its terminal was open (`passkeys.json`); changes that arrive later through the background service must be confirmed with one of those. `passkeys remove` also forgets the removed passkey here. Limit: a passkey's public key comes from the registry the first time; a registry compromised at that very moment could slip in its own.
+**Key backup from the website.** The machine sends a fresh P-256 public key with its connect record (`seal_key`). The browser seals the passphrase to it (ECDH, HKDF-SHA256 with info `INNERnet/REG-1/setup-seal`, AES-256-GCM with additional data `INNERnet backup passphrase`), so the registry only carries ciphertext; the sealed passphrase is inside what the account key signs, together with the key it was sealed to. The machine opens it and writes the encrypted backup to `~/.innernet/provider-backup.json` (a dated name if that exists). The backup file never leaves the machine.
 
-**Key backup from the website.** The machine sends a fresh P-256 public key with its connect record (`seal_key`). The browser seals the passphrase to it (ECDH, HKDF-SHA256 with info `INNERnet/REG-1/setup-seal`, AES-256-GCM with additional data `INNERnet backup passphrase`), so the registry only carries ciphertext; the sealed passphrase is inside what the passkey signs, together with the key it was sealed to. The machine opens it and writes the encrypted backup to `~/.innernet/provider-backup.json` (a dated name if that exists). The backup file never leaves the machine.
+**Live progress.** The machine reports each step (account signature checked, offer signed and sent, key backup, background service, registry) and the page shows them as they happen, then the listing state. The terminal prints the same steps and exits by itself.
 
-**Live progress.** The machine reports each step (passkey checked, offer signed and sent, key backup, background service, registry) and the website shows them as they happen, then the listing state until the machine is listed. The terminal prints the same steps and exits by itself.
+**Changing it later, pausing, deleting: all in the browser.** Your machines (`/registry/send#machines`) lists every
+machine with **Settings**, **Pause**/**Resume** and **Delete**. Settings opens the same page: the background service
+notices within seconds (`/v1/providers/{id}/setup-pending`), joins with fresh signed facts, applies the signed change and
+restarts with it. Pause and Resume act on the listing at once. Delete takes the machine out of the account, starts
+leaving, and stores a REG-1-CONTROL command (`remove`) signed by the account key over
+`INNERnet/REG-1/machine-control\0` ‖ canonical JSON; the machine receives it with its next check-in, checks the
+signature against the key it kept, deletes its key, settings, stored pieces and key backups, and removes its background
+service. `start` on a machine that is set up shows its status and the page, and exits.
 
 **Uninstall takes back what setup changed.** `innernet-provider uninstall` stops the service, removes the router mapping it asked for (NAT-PMP or UPnP) and removes the firewall rules it added (recorded in `firewall-rules.json`; the system asks for the admin password once per rule). A rule it cannot remove is listed with the command to remove it.
 
-**Changing it later.** `start` on a machine that is set up shows its status, the machine code and the setup link, and exits (`start --again` starts over). Open the setup page (Dashboard → Change settings): the background service notices within seconds (`/v1/providers/{id}/setup-pending`), joins with fresh signed facts (`setup-fetch` intent, `/v1/connect/attach`), applies the passkey-confirmed change the same way and restarts with it. The code works while that terminal keeps waiting (the registry renews it on every check-in, up to 24 hours) and stops working 30 minutes after the terminal stops; running `start` again replaces it with a new code, and the website then says the old one was replaced. Someone who already has a passkey for the machine can sign in to the dashboard instead of entering a code. The code is never the key: the website cannot sign anything, and a guessed code cannot change the payout without the owner's passkey.
-
 **VPN exit needs real reach.** A machine that clients reach only through the HTTPS tunnel cannot offer VPN exit (the tunnel carries signed requests, not VPN traffic); the setup page and the registry refuse it until the machine is reachable directly or through a relay.
 
-**Terminal.** The same questions with detected values pre-filled. Agents and scripts:
+**Terminal (scripts).** `--mode terminal` asks what to share with detected values pre-filled (no prices). Agents and scripts:
 
 ```sh
 innernet-provider start --yes --wallet 0xYourWallet [--port 9443]

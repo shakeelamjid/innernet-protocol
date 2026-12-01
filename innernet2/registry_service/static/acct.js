@@ -210,6 +210,37 @@
     return out.match(/.{4}/g).join(' ');
   }
 
+  /* The account's machine key (Ed25519). It is made here from the vault key, so it is the same on every device you sign in
+     on, and the keeper never has it. A machine keeps this key when it is added to the account, and applies settings or a
+     removal only when this key signed them. */
+  function hex(bytes) { return Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join(''); }
+  async function machineKey() {
+    if (!vault) throw new Error('This device does not hold your account key. Sign out and sign in again here to manage machines.');
+    const hk = await crypto.subtle.importKey('raw', vault, 'HKDF', false, ['deriveBits']);
+    const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: enc.encode('INNERNET machine control v1') }, hk, 256));
+    const pk8 = new Uint8Array(48);
+    pk8.set([0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20]); pk8.set(seed, 16);
+    let priv;
+    try { priv = await crypto.subtle.importKey('pkcs8', pk8, { name: 'Ed25519' }, true, ['sign']); }
+    catch (e) { throw new Error('This browser cannot sign for your machines. Use a current Chrome, Edge, Firefox or Safari.'); }
+    const pub = hex(unb64u((await crypto.subtle.exportKey('jwk', priv)).x));
+    if (me && me.ctl_pub !== pub) { await api('POST', '/ctl', { pub: pub }); me.ctl_pub = pub; }
+    return { pub: pub, sign: async function (domain, value) {
+      const a = enc.encode(domain), b = enc.encode(canonical(value)), m = new Uint8Array(a.length + b.length);
+      m.set(a); m.set(b, a.length);
+      return hex(new Uint8Array(await crypto.subtle.sign('Ed25519', priv, m)));
+    } };
+  }
+  /* The JSON every INNERNET signature covers: sorted keys, no spaces, non-ASCII escaped, whole numbers only. */
+  function canonical(v) {
+    if (v === null) return 'null';
+    if (typeof v === 'boolean') return v ? 'true' : 'false';
+    if (typeof v === 'number') { if (!Number.isInteger(v)) throw new Error('a signed value has a fraction'); return String(v); }
+    if (typeof v === 'string') return JSON.stringify(v).replace(/[\u007f-\uffff]/g, function (c) { return '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'); });
+    if (Array.isArray(v)) return '[' + v.map(canonical).join(',') + ']';
+    return '{' + Object.keys(v).sort().map(function (k) { return canonical(k) + ':' + canonical(v[k]); }).join(',') + '}';
+  }
+
   async function init() {
     try { me = (await api('GET', '/me')).me; } catch (e) { me = null; }
     const saved = await kv('readonly', function (s) { return s.get('vault'); }).catch(function () { return null; });
@@ -221,7 +252,7 @@
   window.InnernetAcct = {
     init: init, api: api, name: name, signup: signup, claim: claim, verify: verify, login: login, first: first, recover: recover,
     changePassword: changePassword, newRecovery: newRecovery, logout: logout, push: push, pull: pull, tempKeys: tempKeys, tempPassword: tempPassword,
-    ensureRecv: ensureRecv, sealTo: sealTo, openDrop: openDrop, fingerprint: fingerprint,
+    ensureRecv: ensureRecv, sealTo: sealTo, openDrop: openDrop, fingerprint: fingerprint, machineKey: machineKey, canonical: canonical,
     me: function () { return me; }, unlocked: function () { return !!vault; }, setMe: function (m) { me = m; }, cleanCode: cleanCode
   };
 })();

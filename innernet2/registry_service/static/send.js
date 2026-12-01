@@ -410,30 +410,33 @@
     $('quick').hidden = true; $('form').hidden = false; $('use-name').hidden = false; $('levels').hidden = !lim.paid.on; if (wizard.go) wizard.go(0); requote();
   }
 
-  // Inside the INNERNET desktop app the page is served on 127.0.0.1: the menu adds Sell, Seek and the machines.
-  const IN_APP = location.hostname === '127.0.0.1';
+  const IN_APP = false;                                     // the desktop app is gone: everything is this page
   function view(name, tab) {
     document.querySelectorAll('[data-view]').forEach(function (v) { v.hidden = v.dataset.view !== name; });
     const on = tab || name;
-    ['new', 'sends', 'home', 'account', 'team', 'sell', 'seek', 'machines'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === on); });
+    ['new', 'sends', 'home', 'home-in', 'team', 'machines'].forEach(function (n) { const a = $('nav-' + n); if (a) a.classList.toggle('on', n === on); });
     window.scrollTo(0, 0);
   }
   function only(g) {                                       // Sell and Seek show just their uses
     document.querySelectorAll('#recipes [data-g]').forEach(function (n) { n.hidden = !!g && n.dataset.g !== g; });
     document.body.classList.toggle('one-group', !!g);
   }
-  function toGroup(id) { const g = $(id); if (g) setTimeout(function () { g.scrollIntoView({ block: 'start' }); }, 30); }
+  // Signed in, the account page has parts: home (the tiles), machines, balance, activity and people.
+  function part(name, tab) { view('account', tab || (name === 'home' ? 'home-in' : name)); AUI.show(name); }
   function route() {
     const h = location.hash.replace('#', '');
     if (busy && h !== 'new') return;
-    if (IN_APP && !h && !signedIn()) { location.replace('#account'); return; }   // the app opens on sign in / register
+    if (!h && signedIn()) { location.replace('#account'); return; }   // signed in, INNERNET opens on your tiles
     if (h !== 'sell' && h !== 'seek') only(null);
     if (h === 'sends') { view('sends'); renderSent(); }
-    else if (h === 'sell') { only('sell'); view('home', 'sell'); }
-    else if (h === 'seek') { only('collect'); view('home', 'seek'); }
-    else if (h === 'machines') { view('account', 'machines'); Promise.resolve(AUI.render()).then(function () { toGroup(signedIn() ? 'ac-machines' : 'ac-title'); }); }
-    else if (h === 'account') { view('account'); AUI.render(); }
-    else if (h.indexOf('machine=') === 0) { try { sessionStorage.setItem('innernet-machine-link', h.slice(8)); } catch (e) { /* private mode */ } history.replaceState(null, '', '#account'); view('account'); AUI.render(); }
+    else if (h === 'sell') { only('sell'); view('home'); }
+    else if (h === 'seek') { only('collect'); view('home'); }
+    else if (h === 'account') part('home');
+    else if (h === 'machines' || h === 'balance' || h === 'activity' || h === 'people') part(h, h === 'machines' ? 'machines' : 'home-in');
+    else if (h.indexOf('add=') === 0 || h.indexOf('machine=') === 0) {
+      try { sessionStorage.setItem('innernet-machine-add', decodeURIComponent(h.slice(h.indexOf('=') + 1))); } catch (e) { /* private mode */ }
+      history.replaceState(null, '', '#machines'); part('machines');
+    }
     else if (h === 'team') { if (window.InnernetTeam && $('nav-team').hidden === false) { view('team'); window.InnernetTeam.show(); } else { location.hash = 'account'; } }
     else if (h === 'signup' || h === 'signup-company') { view('account'); Promise.resolve(AUI.render()).then(function () { AUI.signup(h === 'signup-company'); }); }
     else if (h === 'new') { if (!using && !$('done').hidden) { /* the result of the last send stays on screen */ } view('new'); }
@@ -1287,7 +1290,7 @@
     lim = await (await St.api('GET', '/limits')).json();
     $('ac-pay').addEventListener('change', requote); $('ac-show').addEventListener('change', function () { $('ac-show').dataset.touched = '1'; });
     const T = window.InnernetTeam; if (T) T.start();
-    AUI.start({ onIn: function () { acctBox(); if (T) T.nav(); if (IN_APP && sessionStorage.getItem('innernet-app-first') !== '0') { try { sessionStorage.setItem('innernet-app-first', '0'); } catch (e) { /* private */ } setTimeout(function () { location.href = '/machine/'; }, 400); } return sync(); }, onOut: function () { acctBox(); if (T) T.nav(); return dropAccountRecords(); }, onChange: function () { acctBox(); if (T) T.nav(); } });
+    AUI.start({ onIn: function () { acctBox(); if (T) T.nav(); let add = ''; try { add = sessionStorage.getItem('innernet-machine-add') || ''; } catch (e) { /* private */ } if (add) { if (location.hash !== '#machines') location.hash = '#machines'; else part('machines'); } else if (location.hash === '#account' || !location.hash) AUI.show('home'); return sync(); }, onOut: function () { acctBox(); if (T) T.nav(); return dropAccountRecords(); }, onChange: function () { acctBox(); if (T) T.nav(); } });
     await A.init().catch(function () { return null; });
     AUI.setNav(); if (T) T.nav();
     if (signedIn()) sync().catch(function () {});

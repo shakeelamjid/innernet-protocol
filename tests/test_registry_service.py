@@ -706,13 +706,13 @@ def test_setup_checks_vpn_reach_backup_and_service_changes(env):
     # Machine listed; the owner opens the setup page again with no terminal: the service joins it.
     store.x("INSERT INTO providers(id, record, state, reason, applied_at, updated_at) VALUES (?,?,?,?,?,?)",
             (pid, json.dumps(provider_record(key)), "listed", "", int(time.time()), int(time.time())))
-    assert client.get(P + f"/v1/providers/{pid}/setup-pending").json() == {"pending": False}
+    assert client.get(P + f"/v1/providers/{pid}/setup-pending").json()["pending"] is False
     page = client.get(P + "/api/setup").json()
     assert page["waiting_for_machine"] is True and page["mode"] == "service"
     assert client.get(P + "/api/me").status_code == 200                   # the dashboard still works meanwhile
-    assert client.get(P + f"/v1/providers/{pid}/setup-pending").json() == {"pending": True}
+    assert client.get(P + f"/v1/providers/{pid}/setup-pending").json()["pending"] is True
     fetched = client.post(P + f"/v1/providers/{pid}/intent", json=intent_record(key, "setup-fetch")).json()
-    assert client.get(P + f"/v1/providers/{pid}/setup-pending").json() == {"pending": False}
+    assert client.get(P + f"/v1/providers/{pid}/setup-pending").json()["pending"] is False
     spoll = {"X-Poll-Token": fetched["poll"]}
     stranger = Ed25519PrivateKey.generate()
     assert client.post(P + "/v1/connect/attach", json=connect_record(stranger, det), headers=spoll).status_code == 422
@@ -767,47 +767,55 @@ def test_go_start_web_setup_end_to_end(tmp_path):
             line = proc.stdout.readline()
             assert line, "".join(lines)
             lines.append(line)
-            if line.strip().startswith(("Code:", "Machine code:")):
-                code = line.split(":", 1)[1].strip()
+            if "/send#add=" in line:
+                code = line.split("#add=", 1)[1].strip()
         out = "".join(lines)
         assert "Internet address" in out and "127.0.0.1" in out and "reachable from the internet" in out   # real dial-back
         assert "[1/9]" in out and "Machine key" in out and "\x1b[" not in out        # steps; no colour codes in a pipe
+        assert "Add this machine" in out and "Price" not in out and "(y/n)" not in out
+        # In the browser: an INNERNET account, the account's machine key, the code from the terminal.
+        from tests.test_accounts import keys as acct_keys
+        from innernet2.mailbox_e2ee import canonical
+        A = P + "/acct/api"
         web = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=H)
-        auth = SoftAuthenticator()
-        assert len(code) == 19                                          # the permanent machine code
-        opt = web.post(P + "/api/claim/options", json={"code": code}).json()
-        assert web.post(P + "/api/claim/verify", json={"flow": opt["flow"], "credential": auth.create(opt["options"]),
-                                                       "pair": opt.get("pair", False)}).status_code == 200
-        det = web.get(P + "/api/setup").json()["detected"]
+        assert web.post(A + "/signup", json={"name": "asma", "display": "Asma", **acct_keys()}).status_code == 200
+        ctl = Ed25519PrivateKey.generate()
+        ctl_pub = ctl.public_key().public_bytes_raw().hex()
+        web.post(A + "/ctl", json={"pub": ctl_pub})
+        pid = web.post(A + "/machines/add", json={"code": code}).json()["machine"]
+        page = web.get(A + f"/machines/{pid}/setup").json()
+        det = page["detected"]
         assert det["reachable"] is True and det["host"] == "127.0.0.1" and det["region"] == "asia-south" and det["cpus"] >= 1
-        assert det["class"] in ("server", "desktop", "laptop") and det["tz"] == "Asia/Karachi"
+        assert det["class"] in ("server", "desktop", "laptop") and det["tz"] == "Asia/Karachi" and page["can_seal"] is True
         payout = "0x" + "c3" * 20
         offer = {"name": det["name"], "region": det["region"], "host": "node.example.test", "port": offer_port,
                  "storage_gib": 10, "relay_gib": 0, "compute": False, "cpus": 1, "memory_mib": 512,
-                 "prices": {"STO-1": "0.0015"}, "network": SEPOLIA, "payout": payout,
-                 "terms": current_terms("provider")["sha256"]}
-        assert web.get(P + "/api/setup").json()["can_seal"] is True
-        # Everything on the website: offer, backup passphrase (sealed to the machine), passkey. The terminal asks nothing.
-        confirm_setup(web, auth, dict(offer, backup=seal_to(det["seal_key"], "a long backup passphrase"), service=False))
+                 "network": SEPOLIA, "payout": payout, "terms": current_terms("provider")["sha256"],
+                 "backup": seal_to(det["seal_key"], "a long backup passphrase")}
+        su = web.post(A + f"/machines/{pid}/setup", json=offer).json()["setup"]
+        sig = ctl.sign(reg.SETUP_DOMAIN + canonical(su)).hex()        # the browser signs; the machine checks it itself
+        assert web.post(A + f"/machines/{pid}/setup/confirm", json={"signature": sig}).json()["ok"]
         rest, _ = proc.communicate(timeout=60)
         assert proc.returncode == 0, out + rest
         assert "Setup finished" in rest and "sent to the registry" in rest and "(y/n)" not in rest
+        assert "your INNERNET account @asma confirmed" in rest
         home = tmp_path / "home"
-        pid = json.loads((home / "descriptor.json").read_text())["payload"]["provider"]["id"]
+        assert json.loads((home / "descriptor.json").read_text())["payload"]["provider"]["id"] == pid
         p = store.provider(pid)
-        assert p["state"] == "testing" and p["entry"]["prices"]["STO-1"]["amount"] == "0.0015"
+        assert p["state"] == "testing" and p["entry"]["prices"]["STO-1"]["amount"] == "0.0010"   # the one price list
         assert p["entry"]["endpoints"] == [{"host": "node.example.test", "port": offer_port}]
         backup = json.loads((tmp_path / "provider-backup.json").read_text())
         assert backup and "a long backup passphrase" not in json.dumps(backup)
-        assert json.loads((home / "passkeys.json").read_text()) == {b64u(auth.cred_id): b64u(auth._cose())}
-        prog = web.get(P + "/api/setup/progress").json()
+        owner = json.loads((home / "owner.json").read_text())
+        assert owner["account"] == "@asma" and owner["key"] == ctl_pub        # kept: later changes need this key
+        prog = web.get(A + f"/machines/{pid}/setup/progress").json()
         assert prog["status"] == "done" and prog["listing"]["state"] == "testing"
         assert [s["id"] for s in prog["steps"]] == ["check", "sign", "backup", "service", "registry"]
         assert [s["state"] for s in prog["steps"]][:3] == ["ok", "ok", "ok"]
-        assert web.get(P + "/api/me").status_code == 200                        # dashboard works now
+        assert [m["id"] for m in web.get(A + "/machines").json()["machines"]] == [pid]
         # Running start again on a set-up machine shows where it stands and exits; it does not start over.
         again = subprocess.run([str(binary), "start"], env=env, capture_output=True, text=True, timeout=60)
-        assert again.returncode == 0 and "already set up" in again.stdout and "Machine code" not in again.stdout
+        assert again.returncode == 0 and "already set up" in again.stdout and "@asma" in again.stdout and "#add=" not in again.stdout
     finally:
         server.should_exit = True
         th.join(timeout=5)
@@ -837,8 +845,8 @@ def test_go_closed_port_falls_back_to_the_tunnel_and_can_go_direct(tmp_path):
             line = proc.stdout.readline()
             assert line, out
             out += line
-            if line.strip().startswith("Machine code:"):
-                code = line.split(":", 1)[1].strip()
+            if "/send#add=" in line:
+                code = line.split("#add=", 1)[1].strip()
         assert "Trying an INNERnet relay" not in out and "HTTPS tunnel" in out       # no relay traffic; tunnel by itself
         web = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=H)
         auth = SoftAuthenticator()
@@ -890,8 +898,8 @@ def test_go_serve_applies_a_change_made_on_the_website(tmp_path):
         while code is None:
             line = proc.stdout.readline()
             assert line
-            if line.strip().startswith("Machine code:"):
-                code = line.split(":", 1)[1].strip()
+            if "/send#add=" in line:
+                code = line.split("#add=", 1)[1].strip()
         web = httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=H)
         auth = SoftAuthenticator()
         opt = web.post(P + "/api/claim/options", json={"code": code}).json()
@@ -1172,17 +1180,17 @@ def test_go_passkeys_list_and_remove_with_the_machine_key(tmp_path):
         assert store.one("SELECT revoked FROM sessions WHERE id='s1'")["revoked"] == 1
         r = run("passkeys", "remove", "Tablet")
         assert r.returncode != 0 and "no passkey" in r.stderr
-        # start (website mode) shows the passkey that already exists
+        # start shows the link to add the machine to an account
         proc = subprocess.Popen([str(binary), "start", "--mode", "web", "--no-browser", "--port", str(free_tcp_port())],
                                 env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         seen = ""
         for _ in range(60):
             line = proc.stdout.readline()
             seen += line
-            if "Passkeys for this machine" in line or not line:
+            if "/send#add=" in line or not line:
                 break
         proc.kill()
-        assert "Passkeys for this machine: Mac (" in seen, seen
+        assert "/send#add=" in seen, seen
     finally:
         server.should_exit = True
         th.join(timeout=5)

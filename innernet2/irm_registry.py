@@ -522,6 +522,11 @@ CONNECT_DOMAIN = b"INNERnet/REG-1/provider-connect\x00"
 # and the machine checks that signature against the passkeys it trusts before it signs the offer.
 SETUP_DOMAIN = b"INNERnet/REG-1/setup-offer\x00"
 SETUP_VERSION = "REG-1-SETUP"
+# A setup confirmed in an INNERNET account is signed instead by the account's machine key (Ed25519, made in the
+# browser from the account's vault key): signature over SETUP_DOMAIN || canonical(setup). The account also signs
+# commands for a machine (remove) over CONTROL_DOMAIN || canonical(payload). The machine checks both itself.
+CONTROL_DOMAIN = b"INNERnet/REG-1/machine-control\x00"
+CONTROL_VERSION = "REG-1-CONTROL"
 
 
 def setup_challenge(setup: dict) -> bytes:

@@ -16,6 +16,17 @@
     b.classList.toggle('on-acct', !!me);
     const up = $('nav-signup'); if (up) up.hidden = !!me;
     const offer = $('acct-offer'); if (offer) offer.hidden = !!me;
+    ['nav-home-in', 'nav-machines'].forEach(function (id) { const a = $(id); if (a) a.hidden = !me; });
+  }
+  let shown = 'home';
+  function show(name) {                                 // one part of the signed-in screens: home, machines, balance, activity, people
+    shown = name || 'home';
+    const box = $('ac-in-view');
+    if (box) box.dataset.show = shown === 'activity' ? 'balance' : shown;
+    const h = $('bal-hist'); if (h && shown === 'activity') h.open = true;
+    const me = A.me();
+    $('ac-title').textContent = !me ? 'Your account' : ({ machines: 'Your machines', balance: 'Balance', activity: 'Activity', people: 'People' }[shown] || (me.kind === 'person' ? '@' + me.name : me.name));
+    return render();
   }
   function signup(company) {                            // straight to the sign-up form, as a person or a company
     if (A.me()) return;
@@ -179,15 +190,14 @@
       'Pays for paid sends and renewals on every device, with no wallet step. It is a prepayment for INNERNET’s fees: it cannot be sent to anyone or used to pay a seller.';
     if (b.member) return;
     const tb = $('bal-ledger'); tb.textContent = '';
-    const KIND = { topup: 'Added', send: 'Paid send', renew: 'Renewal', refund: 'Refunded', adjust: 'Correction' };
+    const KIND = { topup: 'Added', send: 'Paid send', renew: 'Renewal', refund: 'Paid back', adjust: 'Correction' };
+    $('tile-bal').textContent = money(b.balance) + ' USDC';
     if (!b.ledger.length) { const tr = el('tr'); const td = el('td', 'Nothing yet.', 'dim'); td.colSpan = 3; tr.append(td); tb.append(tr); }
     b.ledger.forEach(function (l) {
       const tr = el('tr');
       tr.append(el('td', St.when(l.ts), 'dim'), el('td', (KIND[l.kind] || l.kind) + (l.member ? ' by ' + l.member : '')), el('td', (l.micro > 0 ? '+' : '') + money(l.usdc), 'mono'));
       tb.append(tr);
     });
-    const rl = $('ref-list'); rl.textContent = '';
-    b.refunds.forEach(function (r) { rl.append(el('li', St.when(r.ts) + ': ' + money(r.usdc) + ' USDC, ' + (r.state === 'asked' ? 'asked for' : r.state === 'paid' ? 'refunded' : 'refused'))); });
     if (b.topups.length && $('bal-pay').hidden) watch(b.topups[0].micro);
   }
 
@@ -235,10 +245,13 @@
   }
 
   const GROUP = [['sends', 'Sent'], ['held', 'Held until the right moment'], ['collected', 'Collecting'], ['sales', 'Selling']];
+  let thingsRun = 0;
   async function things() {
-    const box = $('things'); box.textContent = '';
+    const box = $('things'), run = ++thingsRun;
     let list = [];
-    try { list = (await A.api('GET', '/sends')).sends; } catch (e) { box.append(el('p', e.message, 'msg error')); return; }
+    try { list = (await A.api('GET', '/sends')).sends; } catch (e) { if (run === thingsRun) box.replaceChildren(el('p', e.message, 'msg error')); return; }
+    if (run !== thingsRun) return;                       // a newer render is filling it
+    box.textContent = '';
     if (!list.length) { box.append(el('p', 'Nothing yet. Sends you make while signed in appear here.', 'dim')); return; }
     const me = A.me();
     GROUP.forEach(function (g) {
@@ -357,9 +370,15 @@
   function bindIn() {
     chips();
     $('who-out').addEventListener('click', async function () { await A.logout(); clearInterval(poll); await hooks.onOut(); setNav(); render(); });
-    $('ref-go').addEventListener('click', async function () {
-      try { await A.api('POST', '/refund', { usdc: $('ref-amount').value.trim(), note: $('ref-note').value.trim() }); $('ref-amount').value = $('ref-note').value = ''; say('ref-msg', 'Asked. The operator refunds by hand, to the wallet the balance came from.'); await balance(); }
-      catch (e) { say('ref-msg', e.message, true); }
+    document.querySelectorAll('[data-copy]').forEach(function (b) {
+      b.addEventListener('click', function () { navigator.clipboard.writeText($(b.dataset.copy).textContent).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); }); });
+    });
+    $('add-form').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      const code = $('add-code').value.trim();
+      if (!code) return say('mach-msg', 'Type the code the terminal shows, such as ABCD-EFGH.', true);
+      try { sessionStorage.setItem('innernet-machine-add', code); } catch (e) { /* private mode */ }
+      $('add-code').value = ''; linkCard();
     });
     $('pw-form').addEventListener('submit', async function (ev) {
       ev.preventDefault();
@@ -393,67 +412,102 @@
     if (me.must_change) { only('ac-first'); return; }
     only('ac-in-view');
     $('ac-title').textContent = me.kind === 'person' ? '@' + me.name : me.name;
-    $('ac-lede').textContent = me.kind === 'company' ? 'Your company account: its balance, its members and everything sent.' : me.kind === 'member' ? 'Your account at ' + me.company_display + '.' : 'Your account: your balance and everything you sent while signed in.';
+    $('ac-lede').textContent = shown !== 'home' ? '' : me.kind === 'company' ? 'Your company account: send, machines, its balance and its people.' : me.kind === 'member' ? 'Your account at ' + me.company_display + '.' : 'Everything INNERNET, in one account.';
+    $('ac-title').textContent = ({ machines: 'Your machines', balance: 'Balance', activity: 'Activity', people: 'People' }[shown]) || $('ac-title').textContent;
+    $('tile-people').hidden = $('tile-act').hidden = me.kind !== 'company';
+    $('tile-team').hidden = me.kind === 'person';
+    $('tile-bal-a').hidden = me.kind === 'member';
     $('who-name').textContent = me.display;
     $('who-line').textContent = (me.kind === 'person' ? 'Personal account @' + me.name : me.kind === 'company' ? 'Company account ' + me.name + (me.verified ? ' ✓ proven' : ' (record not found)') : 'Member ' + me.name) + ' · since ' + St.when(me.created).replace(/,[^,]*$/, '');
     $('who-lock').hidden = A.unlocked();
     await Promise.all([linkCard(), machines().catch(function (e) { say('mach-msg', e.message, true); }), balance().catch(function (e) { say('bal-msg', e.message, true); }), things(), company().catch(function (e) { say('co-msg', e.message, true); })]);
   }
 
-  function linkCode() { try { return sessionStorage.getItem('innernet-machine-link') || ''; } catch (e) { return ''; } }
-  function dropLink() { try { sessionStorage.removeItem('innernet-machine-link'); } catch (e) { /* private mode */ } $('ac-link').hidden = true; }
-  async function linkCard() {                           // a machine asked, from the INNERNET app, to join this account
+  const BASE = location.pathname.replace(/\/send(\/.*)?$/, '');
+  function linkCode() { try { return sessionStorage.getItem('innernet-machine-add') || ''; } catch (e) { return ''; } }
+  function dropLink() { try { sessionStorage.removeItem('innernet-machine-add'); } catch (e) { /* private mode */ } $('ac-link').hidden = true; }
+  function settingsOf(id) { location.href = BASE + '/setup?m=' + id; }
+  async function linkCard() {                           // the link the terminal showed, with its code: add that machine here
     const code = linkCode();
     $('ac-link').hidden = !code;
     if (!code) return;
     say('lk-msg', '');
     let v;
-    try { v = await A.api('GET', '/machines/link?code=' + encodeURIComponent(code)); }
+    try { v = await A.api('GET', '/machines/add?code=' + encodeURIComponent(code)); }
     catch (e) { $('lk-what').textContent = e.message; $('lk-note').textContent = ''; $('lk-go').hidden = true; $('lk-no').textContent = 'Close'; $('lk-no').onclick = dropLink; return; }
     $('lk-go').hidden = false; $('lk-no').textContent = 'Not now';
-    $('lk-what').textContent = v.already ? '"' + v.name + '" is already in ' + v.to + '.' : 'Add "' + v.name + '"' + (v.os ? ' (' + v.os + ')' : '') + ' to ' + v.to + '?';
-    $('lk-note').textContent = v.from_account && !v.already ? 'It moves here from ' + v.from_account + '.' : v.old_group ? 'It leaves its old passkey group. To move the whole group, use Move to my account on the old dashboard.' : 'Only do this if you just pressed Sign in on that machine. You can remove it here at any time.';
+    $('lk-what').textContent = v.already ? '"' + v.name + '" is in ' + v.to + '. Continue to choose what it shares.' : 'Add "' + v.name + '"' + (v.os ? ' (' + v.os + (v.host ? ', ' + v.host : '') + ')' : '') + ' to ' + v.to + '?';
+    $('lk-note').textContent = v.from_account && !v.already ? 'It moves here from ' + v.from_account + '.' : 'Only add a machine whose terminal you are looking at: the code proves you are at it.';
+    $('lk-go').textContent = v.already ? 'Continue' : 'Add this machine';
     $('lk-go').onclick = async function () {
       $('lk-go').disabled = true;
-      try { await A.api('POST', '/machines/link', { code: code }); dropLink(); await machines(); say('mach-msg', '"' + v.name + '" is added. Go back to the machine: it carries on by itself.'); }
+      try { const r = await A.api('POST', '/machines/add', { code: code }); dropLink(); say('mach-msg', '"' + v.name + '" is added. Opening its settings…'); settingsOf(r.machine); }
       catch (e) { say('lk-msg', e.message, true); }
       $('lk-go').disabled = false;
     };
     $('lk-no').onclick = dropLink;
   }
+
+  const STATE = { setup: 'waiting for you to set it up', testing: 'being checked', listed: 'sharing', paused: 'paused', leaving: 'leaving',
+    suspended: 'suspended by the registry', gone: 'not heard from', removed: 'removed by the operator' };
+  async function removeMachine(m) {
+    let control = null;
+    if (A.unlocked()) {
+      const key = await A.machineKey(), me = A.me(), b = crypto.getRandomValues(new Uint8Array(16));
+      const payload = { version: 'REG-1-CONTROL', provider: m.id, action: 'remove', account: me.kind === 'person' ? '@' + me.name : me.name, owner_key: key.pub,
+        nonce: Array.from(b, function (x) { return x.toString(16).padStart(2, '0'); }).join(''), issued_at: Math.floor(Date.now() / 1000) };
+      control = { payload: payload, signature: await key.sign('INNERnet/REG-1/machine-control\u0000', payload) };
+    }
+    return A.api('POST', '/machines/' + m.id + '/remove', control ? { control: control } : {});
+  }
   async function machines() {
     const d = await A.api('GET', '/machines'), body = $('mach-list');
     body.replaceChildren();
-    if (!d.machines.length) { const tr = el('tr'), td = el('td', 'None yet.', 'dim'); td.colSpan = 5; tr.append(td); body.append(tr); return; }
+    const live = d.machines.filter(function (m) { return m.state === 'listed'; }).length;
+    $('tile-mach').textContent = d.machines.length ? d.machines.length + (d.machines.length === 1 ? ' machine' : ' machines') + (live ? ', ' + live + ' sharing' : '') : 'Share a computer, earn USDC';
+    if (!d.machines.length) { const tr = el('tr'), td = el('td', 'None yet. Run the command below on a computer to add it.', 'dim'); td.colSpan = 5; tr.append(td); body.append(tr); return; }
     d.machines.forEach(function (m) {
-      const tr = el('tr'), un = el('button', 'Remove', 'btn btn-sm');
-      tr.append(el('td', (m.name || m.id.slice(0, 12)) + (m.region ? ' · ' + m.region : '')),
-        el('td', (m.online ? 'online, ' : 'offline, ') + m.state),
+      const name = m.name || m.id.slice(0, 12), tr = el('tr');
+      tr.append(el('td', name + (m.region ? ' · ' + m.region : '')),
+        el('td', (m.state === 'setup' ? '' : (m.online ? 'online, ' : 'offline, ')) + (STATE[m.state] || m.state)),
         el('td', m.uptime_7d == null ? '–' : String(m.uptime_7d)),
         el('td', m.earned_30d + ' USDC'));
       const td = el('td'); td.className = 'acts';
+      const set = el('button', m.state === 'setup' ? 'Set up' : 'Settings', 'btn btn-sm' + (m.state === 'setup' ? ' btn-light' : ''));
+      set.addEventListener('click', function () { settingsOf(m.id); });
+      td.append(set);
       const off = m.state === 'paused' || m.state === 'leaving';
-      if (m.state !== 'setup') {
+      if (m.state !== 'setup' && m.state !== 'removed') {
         const pz = el('button', off ? 'Resume' : 'Pause', 'btn btn-sm');
         pz.addEventListener('click', async function () {
           pz.disabled = true;
-          try { await A.api('POST', '/machines/' + m.id + '/intent', { action: off ? 'resume' : 'pause' }); say('mach-msg', '"' + (m.name || m.id.slice(0, 12)) + (off ? '" takes new files again.' : '" is paused: it keeps what it holds and takes nothing new.')); await machines(); }
+          try { await A.api('POST', '/machines/' + m.id + '/intent', { action: off ? 'resume' : 'pause' }); say('mach-msg', '"' + name + (off ? '" takes new work again.' : '" is paused: it keeps what it holds and takes nothing new.')); await machines(); }
           catch (e) { say('mach-msg', e.message, true); pz.disabled = false; }
         });
         td.append(pz);
       }
-      td.append(un); tr.append(td);
-      un.addEventListener('click', async function () {
-        un.disabled = true;
-        try { await A.api('POST', '/machines/' + m.id + '/unlink'); say('mach-msg', '"' + (m.name || m.id.slice(0, 12)) + '" is removed from this account. It keeps running; sign in on it to add it again.'); await machines(); }
-        catch (e) { say('mach-msg', e.message, true); un.disabled = false; }
+      const del = el('button', 'Delete', 'btn btn-sm');
+      let armed = null;
+      del.addEventListener('click', async function () {
+        if (!armed) {                                     // one more click to be sure, no dialog
+          del.textContent = 'Delete for good?'; del.classList.add('danger');
+          armed = setTimeout(function () { armed = null; del.textContent = 'Delete'; del.classList.remove('danger'); }, 5000);
+          return;
+        }
+        clearTimeout(armed); del.disabled = true;
+        try {
+          const r = await removeMachine(m);
+          say('mach-msg', '"' + name + '" is deleted from your account. ' + (r.machine_told ? 'INNERNET removes itself from the machine (its key, settings and stored pieces) the next time it is online.' : 'This device does not hold your account key, so the machine was not told: run innernet-provider uninstall on it.'));
+          await machines();
+        } catch (e) { say('mach-msg', e.message, true); del.disabled = false; }
       });
+      td.append(del); tr.append(td);
       body.append(tr);
     });
   }
 
   window.InnernetAcctUI = {
     start: function (h) { hooks = Object.assign(hooks, h || {}); bindOut(); bindIn(); setNav(); },
-    render: render, setNav: setNav, signup: signup
+    render: render, setNav: setNav, signup: signup, show: show
   };
 })();

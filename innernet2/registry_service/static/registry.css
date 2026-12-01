@@ -735,3 +735,24 @@ body.in-app .app-nav a { white-space: nowrap; }
 body.in-app .app-nav { flex-wrap: wrap; }
 body.one-group [data-view=home] > .head p, body.one-group #acct-offer { display: none; }
 #ac-machines, .grp { scroll-margin-top: 90px; }
+
+/* Signed in: the account page shows one part at a time (home tiles, machines, balance or activity, people). */
+#ac-in-view[data-show="home"] [data-part]:not([data-part="home"]),
+#ac-in-view[data-show="machines"] [data-part]:not([data-part="machines"]),
+#ac-in-view[data-show="balance"] [data-part]:not([data-part="balance"]),
+#ac-in-view[data-show="people"] [data-part]:not([data-part="people"]) { display: none !important; }
+.launch { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; margin: 18px 0 22px; }
+.lt { display: flex; flex-direction: column; justify-content: flex-start; gap: 4px; min-height: 132px; padding: 18px;
+  border: 1px solid var(--border); background: var(--surface); color: var(--text); text-decoration: none; }
+.lt:hover, .lt:focus-visible { border-color: var(--frame); background: var(--surface-2); color: var(--text); }
+.lt svg { width: 28px; height: 28px; margin-bottom: 10px; fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.lt strong { font-weight: 500; font-size: 1rem; }
+.lt span { color: var(--dim); font: 400 .85rem/1.45 "Geist", system-ui, sans-serif; }
+.cmd-line { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; padding: 10px 12px; border: 1px solid var(--border); background: var(--bg); }
+.cmd-line code { flex: 1; overflow-x: auto; white-space: nowrap; color: var(--text); margin: 0; padding: 0; border: 0; background: none; display: block; }
+#ac-machines h3 { margin: 22px 0 6px; font-size: .95rem; }
+#ac-machines .dim { font-size: .85rem; margin-top: 8px; }
+#add-form { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+#add-form .field { flex: 1; max-width: 320px; margin: 0; }
+.btn.danger { border-color: var(--bad); color: var(--bad); }
+.cmd-line .btn, #add-form .btn { margin: 0; }

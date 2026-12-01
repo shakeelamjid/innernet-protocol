@@ -13,7 +13,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from webauthn import (generate_authentication_options, generate_registration_options, options_to_json,
@@ -24,6 +25,7 @@ from webauthn.helpers.structs import (AuthenticatorSelectionCriteria, PublicKeyC
 
 from ..bulk_v080 import BulkError
 from .. import irm_registry as reg
+from ..mailbox_e2ee import canonical
 from ..irm_registry import make_login_challenge, sign_registry, verify_connect, verify_descriptor, verify_login
 from . import presence, releases as rel, terms, tunnel
 from . import chain, offer as offers, probe
@@ -747,7 +749,9 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
             raise HTTPException(404, "unknown provider")
         row = store.one("SELECT 1 FROM claims WHERE provider=? AND status='service' AND expires_at>?",
                         (pid, int(time.time())))
-        return {"pending": row is not None}
+        ctl = store.one("SELECT cmd FROM machine_control WHERE provider=?", (pid,))
+        # A command the owner's account signed (remove): the machine checks the signature itself.
+        return {"pending": row is not None, "control": json.loads(ctl["cmd"]) if ctl else None}
 
     @app.post(P + "/v1/connect/attach")
     async def connect_attach(request: Request):
@@ -1573,6 +1577,216 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
                        "services": p["entry"].get("services", [])}
         return {"status": c["status"], "steps": json.loads(c["progress"]) if c["progress"] else [],
                 "submitted_at": c["submitted_at"], "finished_at": c["finished_at"], "listing": listing}
+
+    # ---- machines of an INNERNET account: the terminal shows a link, everything else happens here ----------
+    # Signed in, the account adds the machine with the code from the terminal, then chooses what it shares. The
+    # browser signs each setup, and each removal, with the account's machine key (made from the vault key, so the
+    # same on every device). The machine checks that signature itself against the key it saw when it was added.
+    machine_control_schema = ("CREATE TABLE IF NOT EXISTS machine_control (provider TEXT PRIMARY KEY, cmd TEXT NOT NULL, "
+                              "created_at INTEGER NOT NULL)")
+    store.x(machine_control_schema)
+
+    def acct_need(request: Request) -> dict:
+        a = accts.session(request)
+        if a is None:
+            raise HTTPException(401, "sign in first")
+        return a
+
+    def acct_machine(request: Request, pid: str) -> dict:
+        a = acct_need(request)
+        if not re.fullmatch(r"[0-9a-f]{64}", pid) or owner_of(pid) != own.acct_owner(a["id"]):
+            raise HTTPException(404, "not a machine of this account")
+        return a
+
+    def ctl_check(a: dict, message: bytes, sig: str) -> str:
+        pub = a.get("ctl_pub")
+        if not pub:
+            raise HTTPException(409, "This browser has not made your account's machine key yet. Sign out and sign in again here.")
+        try:
+            Ed25519PublicKey.from_public_bytes(bytes.fromhex(pub)).verify(bytes.fromhex(sig), message)
+        except (ValueError, InvalidSignature):
+            raise HTTPException(401, "That signature is not from your account's machine key. Sign out and sign in again here.") from None
+        return pub
+
+    def setup_info(pid: str, c: dict) -> dict:
+        current = store.provider(pid)
+        detected = json.loads(c["detected"])
+        nets = [{"caip2": n, "name": NETWORK_NAMES.get(n, n), "factory": settings.split_factory.get(n)}
+                for n in settings.fee_payto]
+        return {"provider": pid, "status": c["status"], "detected": detected, "request": c.get("request"),
+                "mode": "service" if c.get("kind") == "service" else "terminal",
+                "waiting_for_machine": c["status"] in ("service", "fetched"),
+                "can_seal": reg.valid_seal_key(detected.get("seal_key")),
+                "draft": json.loads(c["draft"]) if c["draft"] else None, "last": last_offer(pid),
+                "current": current["entry"] if current else None,
+                "defaults": {"prices": offers.DEFAULT_PRICES, "units": offers.UNITS},
+                "fee_bps": settings.fee_bps, "networks": nets}
+
+    @app.get(P + "/acct/api/machines/add")
+    def acct_add_view(request: Request, code: str = ""):
+        """What the code from the terminal is: which machine, and whether it is in this account already."""
+        a = acct_need(request)
+        limiter.check("claim", client_ip(request), 60, 600)
+        if len(norm_code(code)) == 19:
+            raise HTTPException(404, "That is an old machine code. Run the command on the machine again and use the new link.")
+        c = live_claim(code, allow_claimed=True)
+        pid, det = c["provider"], json.loads(c["detected"])
+        return {"machine": pid, "name": det.get("name") or pid[:12], "os": det.get("os"), "host": det.get("host"),
+                "to": accts.label(a["id"])["name"], "already": own.acct_of(owner_of(pid)) == a["id"],
+                "from_account": link_state(pid)["account"]}
+
+    @app.post(P + "/acct/api/machines/add")
+    async def acct_add(request: Request):
+        """Signed in, with the code the terminal shows: the machine joins this account."""
+        guard(request)
+        a = acct_need(request)
+        ip = client_ip(request)
+        limiter.check("claim", ip, 30, 600)
+        code = str((await body_json(request)).get("code", ""))
+        if len(norm_code(code)) == 19:
+            raise HTTPException(404, "That is an old machine code. Run the command on the machine again and use the new link.")
+        c = live_claim(code, allow_claimed=True)
+        pid, now = c["provider"], int(time.time())
+        store.x("UPDATE claims SET status=CASE status WHEN 'waiting' THEN 'claimed' ELSE status END, "
+                "claimed_at=COALESCE(claimed_at, ?) WHERE code_hash=?", (now, c["code_hash"]))
+        before = own.acct_of(owner_of(pid))
+        own.link(store, pid, own.acct_owner(a["id"]), follow=False)
+        if before != a["id"]:
+            store.audit(pid, "machine-linked", f"added to {accts.label(a['id'])['name']} with the code from its terminal", ip)
+        return {"ok": True, "machine": pid}
+
+    @app.get(P + "/acct/api/machines/{pid}/setup")
+    def acct_setup_get(pid: str, request: Request):
+        a = acct_machine(request, pid)
+        c = open_claim(pid, service=True) or service_claim(pid)
+        if c is None:
+            raise HTTPException(404, "This machine is not waiting for setup. Run the INNERNET command on it again.")
+        now = int(time.time())
+        if c["status"] in ("service", "fetched"):
+            store.x("UPDATE claims SET expires_at=? WHERE code_hash=?", (min(now + CLAIM_TTL, c["created_at"] + CLAIM_MAX), c["code_hash"]))
+        return {**setup_info(pid, c), "account": accts.label(a["id"])["name"], "ctl_pub": a.get("ctl_pub")}
+
+    @app.post(P + "/acct/api/machines/{pid}/setup/reach")
+    async def acct_setup_reach(pid: str, request: Request):
+        guard(request)
+        acct_machine(request, pid)
+        action = str((await body_json(request)).get("action", ""))
+        if action not in ("retest", "outgoing"):
+            raise HTTPException(422, "action: retest or outgoing")
+        c = open_claim(pid)
+        if c is None or c["status"] not in ("waiting", "claimed", "signing"):
+            raise HTTPException(409, "Your machine is not waiting for setup. Run the INNERNET command on it again.")
+        store.x("UPDATE claims SET request=? WHERE code_hash=?", (action, c["code_hash"]))
+        return {"ok": True}
+
+    @app.post(P + "/acct/api/machines/{pid}/setup")
+    async def acct_setup_post(pid: str, request: Request):
+        """Check the choice and return exactly what the browser signs. Prices are the same for everyone."""
+        guard(request)
+        a = acct_machine(request, pid)
+        c = open_claim(pid)
+        if c is None:
+            raise HTTPException(404, "Your machine is not connected to this setup yet. Keep this page open, "
+                                     "or run the INNERNET command on it again.")
+        if not a.get("ctl_pub"):
+            raise HTTPException(409, "This browser has not made your account's machine key yet. Sign out and sign in again here.")
+        body = await body_json(request)
+        backup = body.pop("backup", None)
+        escrow = bool(body.pop("escrow", False))
+        body.pop("service", None)
+        body["prices"] = dict(offers.DEFAULT_PRICES)
+        detected = json.loads(c["detected"])
+        if detected.get("reachable") is False:
+            raise HTTPException(422, "Clients cannot reach this machine yet. Test again after opening the port on your "
+                                     "router, or connect out through INNERNET (relay or HTTPS tunnel), then apply.")
+        o = offers.check_offer(body, set(settings.fee_payto), detected)
+        ok, why = chain.payout_check(settings, o["network"], o["payout"], rpc)
+        if not ok:
+            raise HTTPException(422, why)
+        backup = check_backup(backup, detected)
+        setup = {"version": reg.SETUP_VERSION, "provider": pid, "offer": o, "service": True,
+                 "account": accts.label(a["id"])["name"], "owner_key": a["ctl_pub"],
+                 "nonce": secrets.token_hex(16), "issued_at": int(time.time())}
+        if backup:
+            setup["backup"] = dict(backup, to=detected["seal_key"])
+            setup["escrow"] = escrow
+        store.x("UPDATE claims SET draft=?, signed=?, auth=NULL, progress=NULL, status='signing' WHERE code_hash=?",
+                (json.dumps(o), json.dumps(setup), c["code_hash"]))
+        return {"ok": True, "note": why, "setup": setup, "services": offers.to_entry(o, pid)["services"]}
+
+    @app.post(P + "/acct/api/machines/{pid}/setup/confirm")
+    async def acct_setup_confirm(pid: str, request: Request):
+        """The account's machine key signed this exact setup. Only now does the machine receive it."""
+        guard(request)
+        a = acct_machine(request, pid)
+        sig = str((await body_json(request)).get("signature", "")).lower()
+        if not re.fullmatch(r"[0-9a-f]{128}", sig):
+            raise HTTPException(422, "signature: 128 hex characters")
+        c = store.one("SELECT * FROM claims WHERE provider=? AND status='signing' ORDER BY created_at DESC LIMIT 1", (pid,))
+        if c is None:
+            raise HTTPException(409, "The setup changed in the meantime. Press Apply again.")
+        setup = json.loads(c["signed"])
+        pub = ctl_check(a, reg.SETUP_DOMAIN + canonical(setup), sig)
+        if setup.get("owner_key") != pub:
+            raise HTTPException(409, "Your account's machine key changed. Press Apply again.")
+        now = int(time.time())
+        auth = {"kind": "account", "account": setup.get("account"), "key": pub, "sig": sig}
+        store.x("UPDATE claims SET status='submitted', submitted_at=?, auth=? WHERE code_hash=?", (now, json.dumps(auth), c["code_hash"]))
+        store.audit(pid, "offer-submitted", ", ".join(offers.to_entry(json.loads(c["draft"]), pid)["services"])
+                    + f" (confirmed in {setup.get('account')})", client_ip(request))
+        return {"ok": True}
+
+    def progress_of(pid: str) -> dict:
+        c = store.one("SELECT * FROM claims WHERE provider=? AND status IN ('submitted','done') "
+                      "ORDER BY COALESCE(submitted_at, created_at) DESC LIMIT 1", (pid,))
+        if c is None:
+            raise HTTPException(404, "nothing was applied yet")
+        p = store.provider(pid)
+        listing = None
+        if p is not None and (c["submitted_at"] or 0) <= (p["applied_at"] or 0):
+            listing = {"state": p["state"], "reason": p["reason"], "applied_at": p["applied_at"],
+                       "listed_at": p["listed_at"], "checked_at": p["checked_at"], "health": health(pid),
+                       "services": p["entry"].get("services", [])}
+        return {"status": c["status"], "steps": json.loads(c["progress"]) if c["progress"] else [],
+                "submitted_at": c["submitted_at"], "finished_at": c["finished_at"], "listing": listing}
+
+    @app.get(P + "/acct/api/machines/{pid}/setup/progress")
+    def acct_setup_progress(pid: str, request: Request):
+        acct_machine(request, pid)
+        return progress_of(pid)
+
+    @app.post(P + "/acct/api/machines/{pid}/remove")
+    async def acct_remove(pid: str, request: Request):
+        """Delete a machine in one click: it stops taking work, leaves the account, and (signed by the account's
+        machine key) removes INNERNET from itself the next time it checks in."""
+        guard(request)
+        a = acct_machine(request, pid)
+        ip = client_ip(request)
+        cmd = (await body_json(request)).get("control")
+        told = False
+        if cmd is not None:
+            if not isinstance(cmd, dict) or set(cmd) != {"payload", "signature"} or not isinstance(cmd["payload"], dict):
+                raise HTTPException(422, "control: payload and signature")
+            pl, sig = cmd["payload"], str(cmd["signature"]).lower()
+            if (set(pl) != {"version", "provider", "action", "account", "owner_key", "nonce", "issued_at"}
+                    or pl["version"] != reg.CONTROL_VERSION or pl["provider"] != pid or pl["action"] != "remove"
+                    or not re.fullmatch(r"[0-9a-f]{32}", str(pl["nonce"])) or type(pl["issued_at"]) is not int
+                    or abs(int(time.time()) - pl["issued_at"]) > 600 or not re.fullmatch(r"[0-9a-f]{128}", sig)):
+                raise HTTPException(422, "control: not a fresh REG-1-CONTROL remove for this machine")
+            if ctl_check(a, reg.CONTROL_DOMAIN + canonical(pl), sig) != pl["owner_key"]:
+                raise HTTPException(409, "Your account's machine key changed. Try again.")
+            store.x("INSERT INTO machine_control(provider, cmd, created_at) VALUES (?,?,?) ON CONFLICT(provider) DO UPDATE SET "
+                    "cmd=excluded.cmd, created_at=excluded.created_at", (pid, json.dumps({"payload": pl, "signature": sig}), int(time.time())))
+            told = True
+        if store.provider(pid) is not None:
+            try:
+                presence.apply_intent(store, pid, "leave", via="account", ip=ip)
+            except BulkError:
+                pass
+        store.x("UPDATE claims SET status='superseded' WHERE provider=? AND status IN ('waiting','claimed','signing','service','fetched')", (pid,))
+        own.unlink(store, pid)
+        store.audit(pid, "machine-removed", f"deleted by {accts.label(a['id'])['name']}" + ("; told to remove itself" if told else ""), ip)
+        return {"ok": True, "machine_told": told}
 
     # ---- dashboard data -------------------------------------------------
     @app.get(P + "/api/me")

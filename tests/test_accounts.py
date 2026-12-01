@@ -205,15 +205,11 @@ def test_a_balance_is_topped_up_on_the_chain_and_pays_for_sends_renewals_and_mem
     body = {"id": os.urandom(16).hex(), "size": 100 + send.TAG, "parts": 1, "keep": 30 * 86400, "max_opens": 3, "auth_hash": "ab" * 32, "pin_tag": "aa" * 32,
             "owner_pub": owner.pub, "keeper_share": send.b64u(b"S" * 32), "preview": send.b64u(b"p"), "meta": send.b64u(b"m"), "from_balance": True}
     assert poor.post(API + "/files", json=body, headers=H).status_code == 402
-    # A refund is asked for, and done by the operator by hand.
+    # There are no refunds: a balance is spent on INNERNET, and asking is refused.
     left = c.get(A + "/balance").json()["balance"]
-    assert c.post(A + "/refund", json={"usdc": "999"}, headers=H).status_code == 422
-    assert c.post(A + "/refund", json={"usdc": "2", "note": "please"}, headers=H).status_code == 200
-    assert c.post(A + "/refund", json={"usdc": left}, headers=H).status_code == 422          # 2 USDC is already asked for
-    ov = app.state.accounts.overview()
-    rid = [x for x in ov["refunds"] if x["state"] == "asked"][0]["id"]
-    app.state.accounts.refund_done(rid, "paid", "0x" + "ab" * 32)
-    assert c.get(A + "/balance").json()["balance"] == send.usdc(int(left.replace(".", "")) - 2_000_000)
+    assert c.post(A + "/refund", json={"usdc": "2", "note": "please"}, headers=H).status_code == 410
+    assert "refunds" not in c.get(A + "/balance").json()
+    assert c.get(A + "/balance").json()["balance"] == left
 
 
 def test_a_member_spends_the_company_balance_within_its_limits(env):

@@ -8,37 +8,38 @@
   <link rel="icon" href="static/favicon.svg?v=066" type="image/svg+xml">
   <link rel="stylesheet" href="static/registry.css">
   <script src="static/passkey.js" defer></script>
+  <script src="static/acct.js" defer></script>
   <script src="static/wallet.js" defer></script>
   <script src="static/setup.js" defer></script>
 </head>
 <body>
   <header class="top">
     <div class="wrap">
-      <a class="logo" href="/"><img src="static/logo-white.svg?v=066" alt="INNERNET" width="90" height="20"><span>Providers</span></a>
+      <a class="logo" href="/"><img src="static/logo-white.svg?v=066" alt="INNERNET" width="90" height="20"><span>Machines</span></a>
       <span class="spacer"></span>
-      <a class="btn btn-sm" href="dashboard">Dashboard</a>
+      <a class="btn btn-sm" href="send#machines">Your machines</a>
     </div>
   </header>
   <main>
     <div class="wrap narrow">
       <div class="head">
         <div>
-          <h1>Set up your machine</h1>
-          <p>We filled in what your machine told us. Check it, choose what to offer, and create your payout contract. Your machine signs the result; nothing here can sign for it.</p>
+          <h1 id="title">Set up your machine</h1>
+          <p id="lede">We filled in what your machine told us. Choose what it shares and where your earnings go, then press Apply. Prices are the same for every machine on INNERNET, so there is nothing to price.</p>
         </div>
       </div>
       <p class="msg error" id="err" hidden></p>
 
       <section class="card frame step" id="waiting" hidden>
         <h2>Connecting to your machine…</h2>
-        <p>Your machine's background service joins this page within a few seconds. If nothing happens, check the machine is on and online, or run <span class="mono">innernet-provider start</span> on it.</p>
+        <p>Your machine's background service joins this page within a few seconds. If nothing happens, check the machine is on and online, or run the INNERNET command on it again.</p>
       </section>
 
       <section class="card frame step" id="progress" hidden>
         <h2 id="prog-title">Applying on your machine…</h2>
         <ul class="steps" id="prog-steps"></ul>
         <p class="msg" id="prog-listing" role="status"></p>
-        <p><a class="btn btn-light" href="dashboard" id="prog-done" hidden>Go to your dashboard</a></p>
+        <p><a class="btn btn-light" href="send#machines" id="prog-done" hidden>Back to your machines</a></p>
       </section>
 
       <form id="form" hidden novalidate>
@@ -65,7 +66,6 @@
             <label class="toggle"><input type="checkbox" id="sto-on"> <span><strong>Storage</strong> Hold encrypted pieces.</span></label>
             <div class="fields" data-for="sto-on">
               <label>GiB to offer<input id="sto-gib" class="field" type="number" min="1"></label>
-              <label>USDC per GiB per day<input id="sto-price" class="field" inputmode="decimal"></label>
             </div>
             <div class="group">
               <h3>Relay</h3>
@@ -74,13 +74,9 @@
                 <label>GiB per month, relay and VPN together<input id="rly-gib" class="field" type="number" min="1"></label>
               </div>
               <label class="toggle"><input type="checkbox" id="rly-on"> <span><strong>Relay</strong> Carry sealed INNERNET traffic between INNERNET machines. It never leaves INNERNET.</span></label>
-              <div class="fields" data-for="rly-on">
-                <label>USDC per GiB<input id="rly-price" class="field" inputmode="decimal"></label>
-              </div>
               <p class="notice" id="vpn-why" hidden></p>
               <label class="toggle"><input type="checkbox" id="vpn-on"> <span><strong>VPN exit (optional, needs Relay)</strong> Clients' traffic reaches the internet from your connection, and is seen as coming from your address.</span></label>
               <div class="fields" data-for="vpn-on">
-                <label>USDC per GiB<input id="vpn-price" class="field" inputmode="decimal"></label>
                 <label>Ports<select id="vpn-ports" class="field"><option value="web">Web only (80, 443)</option><option value="all">All ports except 25</option></select></label>
               </div>
               <label class="toggle" data-for="vpn-on"><input type="checkbox" id="vpn-consent"> <span><strong>I confirm I am allowed to offer internet exit where I operate, and I accept the <a href="terms#provider" target="_blank" rel="noopener">abuse policy</a>.</strong> Clients can never reach your own network or router through the exit.</span></label>
@@ -92,15 +88,12 @@
               <div class="fields" data-for="cmp-on">
                 <label>CPUs at once<input id="cmp-cpus" class="field" type="number" min="1"></label>
                 <label>Memory per job, MiB<input id="cmp-mem" class="field" type="number" min="64"></label>
-                <label>USDC per CPU-hour<input id="cmp-price" class="field" inputmode="decimal"></label>
               </div>
               <div id="gpu-block" hidden>
                 <label class="toggle"><input type="checkbox" id="gpu-on"> <span><strong>GPU</strong> <span id="gpu-name">Your GPU</span>. Clients' GPU programs (WebGPU) run sealed off from your files and network.</span></label>
                 <div class="fields" data-for="gpu-on">
                   <label>GPUs to offer<input id="gpu-count" class="field" type="number" min="1"></label>
-                  <label>USDC per GPU-hour<input id="gpu-price" class="field" inputmode="decimal"></label>
                 </div>
-                <p class="msg" id="gpu-market" data-for="gpu-on"></p>
               </div>
               <div class="fields" id="share-fields" hidden>
                 <label>Memory kept for you, GiB<input id="reserve-gib" class="field" type="number" min="0"></label>
@@ -153,7 +146,7 @@
         </section>
 
         <section class="card frame step">
-          <h2>Finish on your machine</h2>
+          <h2>Apply</h2>
           <div class="offer">
             <div id="backup-block">
               <label class="toggle"><input type="checkbox" id="backup-on" checked> <span><strong>Back up this machine's key</strong> Recommended. The key is this provider's identity; without a backup, a lost machine cannot be recovered.</span></label>
@@ -165,15 +158,12 @@
               <p class="msg" data-for="backup-on">Your browser locks the passphrase with a key only your machine has, so this website only passes on scrambled text. The machine writes the encrypted backup to <span class="mono">~/.innernet/provider-backup.json</span>; copy that file somewhere safe and keep the passphrase.</p>
             </div>
             <p class="msg" id="backup-old" hidden>To back up the key from here, update the provider on your machine. For now run <span class="mono">innernet-provider backup FILE</span> on it.</p>
-            <div id="service-block">
-              <label class="toggle"><input type="checkbox" id="service-on" checked> <span><strong>Keep serving in the background</strong> Also after a restart. Recommended; otherwise you run <span class="mono">innernet-provider serve</span> yourself.</span></label>
-            </div>
             <div class="terms-box">
               <label class="toggle"><input type="checkbox" id="terms-ok"> <span><strong>I agree to the <a href="terms#provider" target="_blank" rel="noopener">provider terms</a></strong> <span id="terms-version">Your machine signs the version you agree to into its listing.</span></span></label>
             </div>
           </div>
-          <p>Apply asks for your passkey. Your machine checks that your passkey confirmed exactly this, signs it with its own key and applies it. You can follow every step here.</p>
-          <button class="btn btn-light" type="submit" id="send">Apply and confirm with passkey</button>
+          <p>Your browser signs this choice with your account's key. The machine checks that signature itself, signs its listing with its own key, and keeps running in the background, also after a restart. You can follow every step here, and change any of it later on this page.</p>
+          <button class="btn btn-light" type="submit" id="send">Apply</button>
           <p class="msg" id="send-msg" role="status"></p>
         </section>
       </form>

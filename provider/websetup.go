@@ -36,7 +36,9 @@ type webSetup struct {
 	Offer    webOffer `json:"offer"`
 	Service  bool     `json:"service"`
 	Backup   *sealed  `json:"backup"`
-	Escrow   bool     `json:"escrow"` // also keep the encrypted backup with the registry (recovery by passphrase)
+	Escrow   bool     `json:"escrow"`    // also keep the encrypted backup with the registry (recovery by passphrase)
+	Account  string   `json:"account"`   // the INNERNET account that confirmed it (account setups)
+	OwnerKey string   `json:"owner_key"` // that account's machine key (hex), the one that signed it
 	Nonce    string   `json:"nonce"`
 	Issued   int64    `json:"issued_at"`
 }
@@ -105,6 +107,9 @@ func verifySetup(st *setupStatus, priv ed25519.PrivateKey, box *sealBox, trustNe
 	if err != nil {
 		return nil, fmt.Errorf("setup is malformed: %v", err)
 	}
+	if st.Auth.Kind == "account" {
+		return verifyAccountSetup(st, canon, priv, box, trustNew)
+	}
 	sum := sha256.Sum256(append([]byte(setupDomain), canon...))
 	key, err := func() (*coseKey, error) {
 		raw, err := unb64u(st.Auth.PublicKey)
@@ -125,9 +130,21 @@ func verifySetup(st *setupStatus, priv ed25519.PrivateKey, box *sealBox, trustNe
 	if err := verifyAssertion(st.Auth, key, sum[:]); err != nil {
 		return nil, err
 	}
+	ws, err := decodeSetup(st.Setup, priv, box)
+	if err != nil {
+		return nil, err
+	}
+	if !known {
+		if err := trustPasskey(st.Auth.CredID, st.Auth.PublicKey); err != nil {
+			return nil, err
+		}
+	}
+	return ws, nil
+}
+
+func decodeSetup(raw json.RawMessage, priv ed25519.PrivateKey, box *sealBox) (*webSetup, error) {
 	var ws webSetup
-	dec := json.NewDecoder(bytes.NewReader(st.Setup))
-	if err := dec.Decode(&ws); err != nil {
+	if err := json.NewDecoder(bytes.NewReader(raw)).Decode(&ws); err != nil {
 		return nil, fmt.Errorf("setup is malformed: %v", err)
 	}
 	if ws.Version != "REG-1-SETUP" || ws.Provider != providerID(priv) {
@@ -142,12 +159,88 @@ func verifySetup(st *setupStatus, priv ed25519.PrivateKey, box *sealBox, trustNe
 	if ws.Backup != nil && (box == nil || ws.Backup.To != box.public()) {
 		return nil, errors.New("the backup passphrase was sealed to a different machine key; nothing was applied")
 	}
-	if !known {
-		if err := trustPasskey(st.Auth.CredID, st.Auth.PublicKey); err != nil {
-			return nil, err
-		}
-	}
 	return &ws, nil
+}
+
+// ---------- the INNERNET account that owns this machine ----------
+//
+// The account's machine key is made in the owner's browser from the account's vault key, so it is the same on
+// every device they sign in on, and the registry never has it. This machine keeps the key it saw when it was
+// added (its terminal was open then) and from then on applies settings and commands only when that key
+// signed them.
+
+type ownerKey struct {
+	Account string `json:"account"`
+	Key     string `json:"key"` // Ed25519 public key, hex
+	Since   string `json:"since"`
+}
+
+func ownerKeyPath() string { return filepath.Join(home(), "owner.json") }
+
+func loadOwnerKey() *ownerKey {
+	raw, err := os.ReadFile(ownerKeyPath())
+	if err != nil {
+		return nil
+	}
+	var o ownerKey
+	if json.Unmarshal(raw, &o) != nil || len(o.Key) != 64 {
+		return nil
+	}
+	return &o
+}
+
+func saveOwnerKey(account, key string) error {
+	raw, _ := json.MarshalIndent(ownerKey{Account: account, Key: key, Since: time.Now().UTC().Format(time.RFC3339)}, "", "  ")
+	return os.WriteFile(ownerKeyPath(), append(raw, '\n'), 0o600)
+}
+
+func edVerify(keyHex, sigHex string, msg []byte) error {
+	key, err := hex.DecodeString(keyHex)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		return errors.New("the account key is malformed")
+	}
+	sig, err := hex.DecodeString(sigHex)
+	if err != nil || len(sig) != ed25519.SignatureSize || !ed25519.Verify(key, msg, sig) {
+		return errors.New("the account's signature does not match; nothing was applied")
+	}
+	return nil
+}
+
+// ownerAllows: may this account key give orders here? trustNew: the person is at the machine (terminal open).
+func ownerAllows(account, key string, trustNew bool) error {
+	cur := loadOwnerKey()
+	switch {
+	case cur != nil && cur.Key == key:
+		return nil
+	case trustNew:
+		return nil
+	case cur != nil:
+		return fmt.Errorf("this machine belongs to %s; to give it to %s, run the INNERNET command on the machine again", cur.Account, account)
+	case len(loadTrustedPasskeys()) > 0:
+		return errors.New("this machine was set up with a passkey; run the INNERNET command on the machine once to move it to your account")
+	}
+	return nil
+}
+
+func verifyAccountSetup(st *setupStatus, canon []byte, priv ed25519.PrivateKey, box *sealBox, trustNew bool) (*webSetup, error) {
+	a := st.Auth
+	if err := edVerify(a.Key, a.Sig, append([]byte(setupDomain), canon...)); err != nil {
+		return nil, err
+	}
+	ws, err := decodeSetup(st.Setup, priv, box)
+	if err != nil {
+		return nil, err
+	}
+	if ws.OwnerKey != a.Key || ws.Account == "" {
+		return nil, errors.New("the setup names a different account key; nothing was applied")
+	}
+	if err := ownerAllows(ws.Account, a.Key, trustNew); err != nil {
+		return nil, err
+	}
+	if err := saveOwnerKey(ws.Account, a.Key); err != nil {
+		return nil, err
+	}
+	return ws, nil
 }
 
 // canonicalRaw re-encodes JSON canonically, exactly as the registry hashed it.
@@ -257,9 +350,13 @@ func applyWebSetup(reg, poll string, priv ed25519.PrivateKey, f *facts, box *sea
 	}
 	ws, err := verifySetup(st, priv, box, terminal)
 	if err != nil {
-		return fail("check", "Passkey", err)
+		return fail("check", map[bool]string{true: "Account", false: "Passkey"}[st.Auth.Kind == "account"], err)
 	}
-	p.set("check", "Passkey", "ok", "your passkey confirmed this exact offer")
+	if st.Auth.Kind == "account" {
+		p.set("check", "Account", "ok", "your INNERNET account "+ws.Account+" confirmed this exact setup")
+	} else {
+		p.set("check", "Passkey", "ok", "your passkey confirmed this exact offer")
+	}
 	c, err := ws.Offer.toConfig(reg, f)
 	if err != nil {
 		return fail("sign", "Offer", fmt.Errorf("the offer is not valid: %v", err))
@@ -441,9 +538,20 @@ func (s *server) setupWatch(reg string, restart func()) {
 		if err != nil {
 			continue
 		}
-		var out struct{ Pending bool }
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&out)
+		var out struct {
+			Pending bool
+			Control json.RawMessage
+		}
+		_ = json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out)
 		resp.Body.Close()
+		if len(out.Control) > 0 && string(out.Control) != "null" {
+			if cmd, err := checkControl(out.Control, pid); err == nil {
+				s.sched.drain(30 * time.Second)
+				runControl(cmd)
+			} else if !strings.Contains(err.Error(), "already done") {
+				log.Printf("account command refused: %v", err)
+			}
+		}
 		if !out.Pending {
 			continue
 		}

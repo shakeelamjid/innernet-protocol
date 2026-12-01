@@ -768,8 +768,10 @@ func printStatus(w io.Writer, s *statusReply) {
 	}
 }
 
-// askOffer asks every setup question, with the current values as defaults.
+// askOffer asks what to share, with the current values as defaults. Prices are the same for everyone
+// (the registry's price list), so they are not asked.
 func askOffer(c *Config) {
+	c.Prices = defaultPrices()
 	c.Name = strings.ToLower(ask("Provider name (lowercase, shown publicly)", c.Name))
 	c.Region = strings.ToLower(ask("Region label (e.g. asia-south, eu-central)", c.Region))
 	fmt.Println()
@@ -779,25 +781,15 @@ func askOffer(c *Config) {
 	c.Port = askInt("Public port", c.Port)
 	fmt.Println()
 	c.Storage = askInt("Storage to offer, in GiB (0 = none)", c.Storage)
-	if c.Storage > 0 {
-		c.Prices["STO-1"] = ask("  Price, USDC per GiB per day", c.Prices["STO-1"])
-	}
 	c.RelayCap = askInt("Bandwidth per month for relay and VPN exit together, in GiB (0 = none)", c.RelayCap)
 	if c.RelayCap > 0 {
 		fmt.Println("  Check that your internet plan allows reselling bandwidth.")
 		c.NoRelay = !askYes("  Relay sealed INNERNET traffic between INNERNET machines", !c.NoRelay)
-		if !c.NoRelay {
-			c.Prices["RLY-1"] = ask("  Price, USDC per GiB relayed", c.Prices["RLY-1"])
-		}
 		c.VPN = askYes("  Offer VPN exit (clients' traffic reaches the internet from your connection)", c.VPN)
 		if c.VPN {
 			if askYes("  I am allowed to offer internet exit where I operate, and I accept the abuse policy", c.VPNConsent != "") {
 				c.VPNConsent = time.Now().UTC().Format(time.RFC3339)
 				c.VPNAllPorts = askYes("  Allow every port except 25 (no: web only, 80 and 443)", c.VPNAllPorts)
-				if c.Prices["VPN-1"] == "" {
-					c.Prices["VPN-1"] = defaultPrices()["VPN-1"]
-				}
-				c.Prices["VPN-1"] = ask("  Price, USDC per GiB of exit traffic", c.Prices["VPN-1"])
 			} else {
 				c.VPN, c.VPNConsent = false, ""
 			}
@@ -807,17 +799,12 @@ func askOffer(c *Config) {
 	if c.Compute {
 		c.CPUs = askInt("  Max CPUs at once", c.CPUs)
 		c.MemMiB = askInt("  Max memory per job, MiB", c.MemMiB)
-		c.Prices["CMP-1"] = ask("  Price, USDC per CPU-hour", c.Prices["CMP-1"])
 	}
 	if gpus := detectGPUs(); len(gpus) > 0 {
 		if _, have, ok := bestGPU(gpus); ok {
 			fmt.Printf("GPU found: %s\n", gpuSummary(gpus))
 			if askYes("  Rent GPU time? Clients run their own model files on it", c.GPU) {
 				n := askInt("  How many to offer", max(1, min(have, c.GPUs)))
-				if c.Prices["GPU-1"] == "" {
-					c.Prices["GPU-1"] = defaultPrices()["GPU-1"]
-				}
-				c.Prices["GPU-1"] = ask("  Price, USDC per GPU per hour", c.Prices["GPU-1"])
 				if err := c.setGPU(gpus, n); err != nil {
 					fmt.Println("  " + err.Error())
 					c.GPU = false

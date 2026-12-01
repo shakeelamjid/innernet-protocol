@@ -32,10 +32,12 @@ var forceVia string
 // setupStep carries the numbered steps of `start` through the setup paths.
 var setupStep *stepper
 
-// cmdStart is the one-command onboarding: detect, then set up on the website or in the terminal.
+// cmdStart is the one-command onboarding: check this machine, then show a link. Everything else (signing in,
+// what to share, the payout wallet, the background service) is chosen in the browser, in an INNERNET account,
+// and this terminal applies it by itself. --mode terminal keeps the old questions for scripts (--yes).
 func cmdStart(args []string) error {
 	fs := flag.NewFlagSet("start", flag.ContinueOnError)
-	mode := fs.String("mode", "", "web or terminal (asked if empty)")
+	mode := fs.String("mode", "web", "web (default: choose everything in your INNERNET account) or terminal (scripts)")
 	yes := fs.Bool("yes", false, "terminal mode without questions (agents, scripts)")
 	wallet := fs.String("wallet", "", "wallet that receives your share (terminal mode)")
 	registry := fs.String("registry", defaultRegistry, "registry URL")
@@ -43,7 +45,7 @@ func cmdStart(args []string) error {
 	noOpen := fs.Bool("no-browser", false, "do not try to open the browser")
 	svc := fs.Bool("service", false, "with --yes: also install the background service")
 	via := fs.String("via", "", "force how clients reach this machine: relay (ST81 relay) or tunnel (HTTPS); default: try direct first")
-	again := fs.Bool("again", false, "run the whole setup again on a machine that is already set up")
+	again := fs.Bool("again", false, "add this machine again (to another account, or after a reset)")
 	network := fs.String("network", "base", "terminal mode: base (real USDC) or base-sepolia (testnet)")
 	signin := fs.Bool("signin", false, "with --yes: also sign in to an INNERNET account (waits for Add this machine)")
 	if err := fs.Parse(args); err != nil {
@@ -54,22 +56,37 @@ func cmdStart(args []string) error {
 		pollEvery = time.Duration(ms) * time.Millisecond
 	}
 	updateBeforeStart()
-	if !*again && !*yes && *mode == "" && alreadySetUp() {
+	m := strings.ToLower(*mode)
+	if *yes && m == "web" {
+		m = "terminal"
+	}
+	if m != "web" && m != "terminal" {
+		return errors.New("--mode must be web or terminal")
+	}
+	modeSet := false // an explicit --mode web starts over, like --again
+	fs.Visit(func(f *flag.Flag) { modeSet = modeSet || f.Name == "mode" })
+	if !*again && !modeSet && m == "web" && alreadySetUp() {
 		return showSetUp(reg)
 	}
 	if _, ok := networks[*network]; !ok {
 		return fmt.Errorf("--network: base or base-sepolia")
 	}
-	banner("provider setup", *network)
-	if *network == "base-sepolia" {
-		fmt.Println(dim("  Test network: no real money moves. Your key never leaves this machine."))
+	if m == "web" {
+		fmt.Printf("\n %s  %s %s\n\n", bannerWord(), "add this machine to your account", dim(version))
+		fmt.Println(dim("  This checks the machine, then gives you a link. Everything else happens in your browser."))
+		fmt.Println(dim("  The machine's key is made here and never leaves it."))
 	} else {
-		fmt.Println(dim("  Payments are real USDC on Base. Your key never leaves this machine."))
+		banner("provider setup", *network)
+		if *network == "base-sepolia" {
+			fmt.Println(dim("  Test network: no real money moves. Your key never leaves this machine."))
+		} else {
+			fmt.Println(dim("  Payments are real USDC on Base. Your key never leaves this machine."))
+		}
 	}
 	fmt.Println()
 	total := 7 // key, 3 checks, account, setup, background service
-	if strings.EqualFold(*mode, "web") {
-		total = 9 // 4 checks here, then 5 steps applying the website's choice
+	if m == "web" {
+		total = 9 // 4 checks here, then 5 steps applying what you chose in the browser
 	} else if *yes && !*signin {
 		total = 6
 	}
@@ -88,30 +105,32 @@ func cmdStart(args []string) error {
 	forceVia = *via
 	f := detectSteps(reg, *port, st, !*yes)
 	setupStep = st
-	m := strings.ToLower(*mode)
-	if *yes && m == "" {
-		m = "terminal"
-	}
 	fmt.Println()
-	if m == "" {
-		m = "terminal" // the old website setup (passkey) only with --mode web
-	}
-	switch m {
-	case "web":
+	if m == "web" {
 		return startWeb(reg, priv, f, *noOpen)
-	case "terminal":
-		if !*yes || *signin {
-			v, err := signInTerminal(*noOpen)
-			st.begin("Account")
-			if err != nil {
-				st.fail("%v", err)
-				return err
-			}
-			st.ok("in %s", v.Account)
-		}
-		return startTerminal(reg, priv, f, *yes, *wallet, *svc, *network)
 	}
-	return errors.New("--mode must be web or terminal")
+	if !*yes || *signin {
+		v, err := signInTerminal(*noOpen)
+		st.begin("Account")
+		if err != nil {
+			st.fail("%v", err)
+			return err
+		}
+		st.ok("in %s", v.Account)
+	}
+	return startTerminal(reg, priv, f, *yes, *wallet, *svc, *network)
+}
+
+func bannerWord() string {
+	if colorOn {
+		return paint("1;7", " INNERNET ")
+	}
+	return bold("INNERNET")
+}
+
+// accountPage is where the owner manages machines: the INNERNET account in the browser.
+func accountPage(reg, hash string) string {
+	return strings.TrimSuffix(strings.TrimRight(reg, "/"), "/v1") + "/send#" + hash
 }
 
 // ---------- website setup ----------
@@ -130,15 +149,14 @@ func showSetUp(reg string) error {
 	_ = cmdStatus(nil)
 	fmt.Println("  " + green(markOK) + " This machine is already set up.")
 	fmt.Println()
-	setupURL := strings.TrimSuffix(strings.TrimRight(reg, "/"), "/v1") + "/setup"
-	_ = setupURL
-	var l linker
-	if v := l.state(true); v.Linked {
-		fmt.Println("  In your INNERNET account " + bold(v.Account) + ". Manage it there under Your machines, or in the INNERNET app.")
-	} else if v.Error == "" {
-		fmt.Println("  Not in an INNERNET account yet: " + bold("innernet-provider signin"))
+	if o := loadOwnerKey(); o != nil {
+		fmt.Println("  It is in the INNERNET account " + bold(o.Account) + ". Change what it shares, pause it or delete it there:")
+	} else {
+		fmt.Println("  Manage it in your INNERNET account:")
 	}
-	fmt.Println(dim("  Change what you share: innernet-provider start --again"))
+	fmt.Println("    " + bold(accountPage(reg, "machines")))
+	fmt.Println()
+	fmt.Println(dim("  To add it to another account (or start over): innernet-provider start --again"))
 	fmt.Println()
 	return nil
 }
@@ -324,41 +342,25 @@ func startWeb(reg string, priv ed25519.PrivateKey, f *facts, noOpen bool) error 
 		}
 		break
 	}
+	link := accountPage(reg, "add="+cr.Code)
 	fmt.Println()
-	claimURL := strings.TrimSuffix(strings.TrimRight(reg, "/"), "/v1") + "/claim"
-	if code, err := ensureMachineCode(reg, priv); err == nil {
-		// The machine code is the one to remember: it stays the same until innernet-provider rekey.
-		fmt.Println("  Finish on the website: open " + bold(claimURL) + " and enter your machine code:")
-		fmt.Println()
-		fmt.Println("    Machine code:  " + bold(code))
-		fmt.Println()
-		fmt.Println(dim("  It stays the same until you run innernet-provider rekey (see it again: innernet-provider code)."))
-		cr.URL = claimURL
-	} else {
-		fmt.Println(dim("  (Machine code not available: " + err.Error() + "; using a one-time code.)"))
-		fmt.Println("  Finish on the website: open this link, or go to " + claimURL + " and enter the code:")
-		fmt.Println()
-		fmt.Println("    " + bold(cr.URL))
-		fmt.Println()
-		fmt.Println("    Code:  " + bold(cr.Code))
-		fmt.Println()
-	}
+	fmt.Println("  " + bold("Add this machine to your INNERNET account:"))
+	fmt.Println()
+	fmt.Println("    " + bold(link))
+	fmt.Println()
+	fmt.Println("  1. Open the link in a browser, on this computer or on your phone.")
+	fmt.Println("  2. Sign in, or create an account (it takes a minute).")
+	fmt.Println("  3. Press " + bold("Add this machine") + ", choose what to share and your payout wallet, then press " + bold("Apply") + ".")
+	fmt.Println()
+	fmt.Println(dim("  Typing it instead? Go to " + accountPage(reg, "machines") + ", press Add a machine and enter " + cr.Code + "."))
 	if cr.Resumed {
-		fmt.Println("  " + green(markOK) + " You started this setup earlier. If that page is still open, finish there: " + bold(cr.SetupURL))
+		fmt.Println("  " + green(markOK) + " You started adding this machine earlier; the same page carries on.")
 	}
-	if n := len(cr.Passkeys); n > 0 {
-		names := make([]string, n)
-		for i, m := range cr.Passkeys {
-			name, _ := m["name"].(string)
-			names[i] = fmt.Sprintf("%s (%s)", name, passkeyWhen(m))
-		}
-		fmt.Printf("  Passkeys for this machine: %s\n", strings.Join(names, "; "))
-	}
-	fmt.Println(dim("  Everything is chosen on the website and confirmed with your passkey. This terminal asks nothing;"))
-	fmt.Println(dim("  it applies your choice, then finishes on its own. Ctrl+C stops waiting."))
+	fmt.Println(dim("  This terminal asks nothing more. It applies what you choose, sets up the background service and"))
+	fmt.Println(dim("  finishes by itself. Keep it open until then; Ctrl+C stops waiting."))
 	fmt.Println()
 	if !noOpen {
-		openBrowser(cr.URL)
+		openBrowser(link)
 	}
 	keys := stdinLines()
 	reachMenu := func() {
@@ -392,7 +394,7 @@ func startWeb(reg string, priv ed25519.PrivateKey, f *facts, noOpen bool) error 
 		reachMenu()
 	}
 	st, err := waitForSetup(reg, cr.Poll, 24*time.Hour, func(string) {
-		fmt.Println("  " + green(markOK) + " Signed in on the website. Waiting for you to press Apply…")
+		fmt.Println("  " + green(markOK) + " Added to your account. Waiting for you to press Apply in the browser…")
 	}, func(req string) { act(req) }, keys)
 	if err != nil {
 		return err

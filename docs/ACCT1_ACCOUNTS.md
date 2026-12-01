@@ -35,7 +35,7 @@ Sessions use the cookie `__Host-innernet_acct`: HttpOnly, SameSite=Strict, 30 da
 - The balance is a number in the keeper's books (micro-USDC ledger: top-up, send, renewal, refund, correction). It is not a coin.
 - **Top-up:** a unique amount, paid by QR or wallet to the operator's address, found on Base by the keeper.
 - **Spending:** paid sends and renewals take from it; automatic renewal, if on, renews a day before the end.
-- **Refunds:** asked for in the account and paid by the operator by hand. Marking one paid in admin → Accounts takes it off the balance.
+- **No refunds.** A balance is spent on INNERNET; it is not paid back (`POST /refund` answers 410). Admin → Accounts still settles requests made before.
 
 ## Company limits
 
@@ -65,24 +65,28 @@ The INNERNET account is the only owner of machines. A person or company account 
 is in at most one account. The machine key only proves which machine is speaking; the wallet only says where its
 earnings go. Passkeys no longer own machines.
 
-- **Adding a machine** is the device sign-in used by command-line tools and TVs. The machine signs a request with its
-  own key (a REG-1-CONNECT record, each used once) and gets a short code and the page
-  `/registry/send#machine=<code>`. The app opens that page; the terminal prints it (open it on any device). Signed in
-  (or after creating an account there), the person presses **Add this machine**. The machine polls with its poll token
-  and carries on. A request lasts 15 minutes; a newer one replaces it. Only the machine that asked moves.
-- **Removing** works from the machine (`innernet-provider signout`, or Remove in the app) or from Your machines in the
-  account. The machine keeps running; adding it again is the same sign-in.
-- **Your machines** in the account: name, state, online, reachability over 7 days, earnings over 30 days, and Pause,
-  Resume and Remove for each.
+- **Adding a machine:** one command on the machine (`install.sh` / `install.ps1`, which runs `innernet-provider start`)
+  checks it and prints `/registry/send#add=<code>`. Signed in (or after creating an account there), the person presses
+  **Add this machine** (`POST /acct/api/machines/add`), then chooses everything on `/registry/setup?m=<machine>` and
+  presses Apply. The code proves presence at the machine; it lives while the terminal waits.
+- **The account's machine key.** The browser derives an Ed25519 key from the vault key (HKDF-SHA256, info
+  `INNERNET machine control v1`) and registers its public half (`POST /ctl`, shown as `ctl_pub` in `/me`). It signs
+  every setup (REG-1-SETUP) and every removal (REG-1-CONTROL). The machine keeps the key it saw when it was added and
+  checks every later change against it, so the registry cannot change a machine's payout or remove it by itself.
+- **Your machines** (`/registry/send#machines`): name, state, online, uptime over 7 days, earnings over 30 days, and
+  Settings, Pause/Resume and Delete for each. Delete takes the machine out of the account, starts leaving, and sends the
+  signed remove command: the machine deletes its key, settings and stored pieces and its background service.
 - **Old passkey groups.** The old dashboard shows "Move to my account": signed in there with the passkey and in the
   same browser with the account, one click moves every machine of the group into the account. The passkey proves the
   group; afterwards it is no longer used for machines.
 - **Stored** in the existing owner table (`machine_owner`) with owner `acct:<account id>`, so several machines and a
   shared payout contract work as before.
 
-Machine routes (under `/registry/v1`): `POST /machines/state`, `POST /machines/link`, `GET /machines/link/status`
-(header `X-Poll-Token`), `POST /machines/unlink`; each POST body is a signed connect record. Old dashboard:
-`POST /api/me/move-to-account` (both sessions).
+Account routes (under `/registry/acct/api`): `GET|POST /machines/add`, `GET /machines`,
+`GET|POST /machines/{id}/setup`, `POST /machines/{id}/setup/reach`, `POST /machines/{id}/setup/confirm`,
+`GET /machines/{id}/setup/progress`, `POST /machines/{id}/intent` (pause, resume), `POST /machines/{id}/remove`.
+The machine polls `/registry/v1/providers/{id}/setup-pending`, which also carries a signed `control` command.
+Older routes (`/v1/machines/link…`, `/api/me/move-to-account`) remain for installs of v0.8.
 
 ## API (`/registry/send/acct/api`)
 
@@ -91,7 +95,7 @@ Machine routes (under `/registry/v1`): `POST /machines/state`, `POST /machines/l
 | Names and sign-in | `GET /name`, `POST /signup`, `POST /login`, `POST /logout`, `GET /me`, `POST /first`, `POST /password`, `POST /recovery`, `POST /recover`, `POST /reset` |
 | Company | `POST /company/claim`, `POST /company/verify`, `POST /company/recheck`, `GET /company`, `POST /company/members`, `POST /company/members/{local}/reset`, `POST /company/limits`, `POST /company/remove` |
 | Saved items | `GET /items`, `POST /items`, `DELETE /items/{id}` |
-| Balance | `GET /balance`, `POST /topup`, `POST /topup/check`, `POST /refund` |
+| Balance | `GET /balance`, `POST /topup`, `POST /topup/check`, `POST /ctl` (`POST /refund`: 410) |
 | Sends | `GET /sends`, `POST /sends/{id}/end`, `POST /sends/{id}/renew`, `POST /sends/{id}/auto` |
 | Machines | `GET /machines`, `GET /machines/link?code=`, `POST /machines/link`, `POST /machines/{id}/intent`, `POST /machines/{id}/unlink` |
 | Company space | `POST /recv`, `GET /people`, `POST /drops`, `GET /drops`, `POST /drops/{id}/opened`, `POST /drops/{id}/hide`, `POST /company/rules`, `GET /company/log` |

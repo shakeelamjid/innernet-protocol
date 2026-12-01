@@ -1,6 +1,8 @@
 'use strict';
 (function () {
-  const I = window.Innernet, W = window.InnernetWallet;
+  const I = window.Innernet, W = window.InnernetWallet, A = window.InnernetAcct;
+  const pid = (new URLSearchParams(location.search).get('m') || '').toLowerCase();
+  function path(rest) { return '/machines/' + pid + '/setup' + (rest || ''); }
   const $ = function (id) { return document.getElementById(id); };
   let cfg = null, net = null, setup = null;
   const enc = new TextEncoder();
@@ -78,14 +80,14 @@
   }
   async function reach(action) {
     try {
-      await I.api('/api/setup/reach', { action: action });
+      await A.api('POST', path('/reach'), { action: action });
       reachState(setup.detected, action);
       for (let i = 0; i < 90; i++) {
         await new Promise(function (r) { setTimeout(r, 2000); });
-        const d = await I.api('/api/setup');
+        const d = await A.api('GET', path());
         if (!d.request) { setup.detected = d.detected; fillFacts(d.detected); reachState(d.detected, null); return; }
       }
-      say('reach-msg', 'Your machine did not answer. Is innernet-provider start still running on it?', true);
+      say('reach-msg', 'Your machine did not answer. Is the INNERNET command still running on it?', true);
       reachState(setup.detected, null);
     } catch (err) { say('reach-msg', I.friendly(err), true); }
   }
@@ -262,7 +264,6 @@
     $('cmp-on').checked = false;   // new setups offer storage and relay; compute is not offered for now
     $('cmp-cpus').value = draft ? draft.cpus : Math.max(1, Math.min(4, (det.cpus || 2) - 1));
     $('cmp-mem').value = draft ? draft.memory_mib : 1024;
-    const prices = Object.assign({}, d.defaults.prices, (draft && draft.prices) || {});
     const g = bestGpu(det.gpus);
     $('gpu-block').hidden = !g;
     if (g) {
@@ -271,21 +272,13 @@
       $('gpu-count').max = same;
       $('gpu-count').value = draft && draft.gpu ? draft.gpus : same;
       $('gpu-on').checked = false;
-      $('gpu-price').value = prices['GPU-1'];
-      const m = d.market && d.market['GPU-1'];
-      const mm = m && m.by_model && m.by_model[g.model];
-      $('gpu-market').textContent = (mm ? 'Others with ' + g.model + ' ask ' + mm.median + ' USDC per GPU-hour (typical ' + mm.low + '–' + mm.high + ', ' + mm.providers + ' listed).'
-        : 'No other ' + g.model + ' is listed yet, so there is no market price to compare with.') +
-        ' Programs use WebGPU; the GPU runtime (Deno, about 40 MB) is downloaded and checked the first time.';
     }
     $('backup-block').hidden = !d.can_seal;
     $('backup-old').hidden = !!d.can_seal;
     $('backup-on').checked = !!d.can_seal && d.mode !== 'service';
-    $('service-block').hidden = d.mode === 'service';
     machineGiB = det.memory_mib ? Math.round(det.memory_mib / 1024) : 0;
     $('reserve-gib').value = draft && draft.reserve_gib != null ? draft.reserve_gib : (det.class === 'server' ? 1 : 4);
     $('per-client').value = draft && draft.per_client ? draft.per_client : 2;
-    $('sto-price').value = prices['STO-1']; $('rly-price').value = prices['RLY-1']; $('vpn-price').value = prices['VPN-1']; $('cmp-price').value = prices['CMP-1'];
     $('payout').value = (draft && draft.payout) || (cur && cur.payto && Object.values(cur.payto)[0]) || '';
     $('share-you').textContent = (100 - d.fee_bps / 100) + '%';
     $('share-fee').textContent = (d.fee_bps / 100) + '%';
@@ -339,8 +332,6 @@
       compute: $('cmp-on').checked, cpus: Math.max(1, num('cmp-cpus')), memory_mib: Math.max(64, num('cmp-mem')),
       gpu: !$('gpu-block').hidden && $('gpu-on').checked, gpus: Math.max(1, num('gpu-count')),
       reserve_gib: Math.max(0, num('reserve-gib')), per_client: Math.min(64, Math.max(1, num('per-client'))),
-      prices: { 'STO-1': $('sto-price').value.trim(), 'RLY-1': $('rly-price').value.trim(), 'CMP-1': $('cmp-price').value.trim(), 'VPN-1': $('vpn-price').value.trim(),
-        'GPU-1': $('gpu-price').value.trim() },
       network: net ? net.caip2 : 'eip155:84532', payout: $('payout').value.trim()
     };
     if ($('vpn-on').checked && !$('vpn-consent').checked) { say('send-msg', 'VPN exit needs your consent (the box under VPN exit), or untick VPN exit.', true); return; }
@@ -352,16 +343,19 @@
       if ($('pass1').value !== $('pass2').value) { say('send-msg', 'The two passphrases do not match.', true); return; }
     }
     offer.terms = cfg.terms.provider.sha256;
-    offer.service = !$('service-block').hidden && $('service-on').checked;
     $('send').disabled = true;
     try {
       if (wantBackup) offer.backup = await sealTo(setup.detected.seal_key, $('pass1').value);
       if (wantBackup) offer.escrow = $('escrow-on').checked;
-      say('send-msg', 'Checking the offer…');
-      const r = await I.api('/api/setup', offer);
-      say('send-msg', 'Confirm with your passkey…');
-      const credential = await I.get(r.options);
-      await I.api('/api/setup/confirm', { flow: r.flow, credential: credential });
+      say('send-msg', 'Checking…');
+      const key = await A.machineKey();
+      const r = await A.api('POST', path(), offer), su = r.setup;
+      // Sign only what was chosen here: the same machine, payout and network, for this account's key.
+      if (!su || su.version !== 'REG-1-SETUP' || su.provider !== pid || su.owner_key !== key.pub || !su.offer ||
+          String(su.offer.payout).toLowerCase() !== offer.payout.toLowerCase() || su.offer.network !== offer.network ||
+          su.offer.storage_gib !== offer.storage_gib) throw new Error('The answer did not match what you chose, so nothing was signed. Try again.');
+      say('send-msg', 'Signing with your account key…');
+      await A.api('POST', path('/confirm'), { signature: await key.sign('INNERnet/REG-1/setup-offer\u0000', su) });
       $('pass1').value = $('pass2').value = '';
       showProgress();
     } catch (err) { say('send-msg', I.friendly(err), true); }
@@ -393,13 +387,13 @@
   async function pollProgress() {
     clearTimeout(timer);
     let p = null;
-    try { p = await I.api('/api/setup/progress'); } catch (err) { if (err.status !== 404) say('prog-listing', I.friendly(err), true); }
+    try { p = await A.api('GET', path('/progress')); } catch (err) { if (err.status !== 404) say('prog-listing', I.friendly(err), true); }
     let again = Date.now() - started < 30 * 60 * 1000;
     if (p) {
       const list = $('prog-steps'); list.textContent = '';
       if (!p.steps.length) list.append(row({ state: 'run', label: 'Machine', text: setup && !setup.can_seal
         ? 'Your machine runs an older provider: go to its terminal and confirm there. (Update it with: innernet-provider update)'
-        : 'Your machine received the offer and is checking your passkey…' }));
+        : 'Your machine received your choice and is checking your account\'s signature…' }));
       p.steps.forEach(function (st) { list.append(row(st)); });
       const failed = p.steps.some(function (st) { return st.state === 'fail'; });
       if (failed) {
@@ -423,7 +417,7 @@
   }
 
   function load() {
-    return I.api('/api/setup').then(function (d) {
+    return A.api('GET', path()).then(function (d) {
       setup = d;
       if (d.waiting_for_machine) {
         $('waiting').hidden = false; $('form').hidden = true;
@@ -432,13 +426,19 @@
       }
       $('waiting').hidden = true;
       if (d.status === 'submitted') { showProgress(); return; }
+      if (d.current || d.last) { $('title').textContent = 'Change what this machine shares'; document.title = 'Change your machine · INNERNET'; }
       fill(d);
       if (cfg.terms) $('terms-version').textContent = 'Version ' + cfg.terms.provider.version + '. Your machine signs this version into its listing.';
       $('form').hidden = false;
     });
   }
 
-  fetch(I.BASE + '/v1/config').then(function (r) { return r.json(); }).then(function (c) {
+  A.init().then(function (me) {
+    if (!me) { location.replace(I.BASE + '/send#account'); throw Object.assign(new Error('sign in'), { quiet: true }); }
+    if (!/^[0-9a-f]{64}$/.test(pid)) throw new Error('Open this page from Your machines.');
+    if (!A.unlocked()) throw new Error('This device does not hold your account key. Sign out and sign in again here, then come back.');
+    return fetch(I.BASE + '/v1/config');
+  }).then(function (r) { return r.json(); }).then(function (c) {
     cfg = c;
     const sel = $('network'); sel.textContent = '';
     (cfg.networks || []).forEach(function (n) {
@@ -452,8 +452,9 @@
     pickNet(sel.value, false);
     return load();
   }).catch(function (err) {
-    if (err.status === 401) { location.replace(I.BASE + '/claim'); return; }
-    if (err.status === 404) { $('err').innerHTML = 'No machine is waiting for setup on this account. Run the installer on the machine (<a href="/provide#install">how</a>) and enter the code it shows at <a href="' + I.BASE + '/claim">Add a machine</a>.'; $('err').hidden = false; return; }
+    if (err.quiet) return;
+    if (err.status === 401) { location.replace(I.BASE + '/send#account'); return; }
+    if (err.status === 404) { $('err').innerHTML = 'This machine is not waiting for you right now. Run the INNERNET command on it again (<a href="/provide#install">how</a>) and open the link it shows.'; $('err').hidden = false; return; }
     say('err', I.friendly(err), true); $('err').hidden = false;
   });
 })();

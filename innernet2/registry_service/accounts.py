@@ -161,7 +161,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
         if stmt.strip():
             store.x(stmt)
     have_cols = {r["name"] for r in store.q("PRAGMA table_info(acct)")}
-    for col in ("recv_pub", "recv_priv"):                 # the receiving key: public half in the clear, private half sealed with the vault key
+    for col in ("recv_pub", "recv_priv", "ctl_pub"):      # the receiving key: public half in the clear, private half sealed with the vault key;
+        # ctl_pub: the account's machine key (Ed25519, made in the browser from the vault key). Machines check it themselves.
         if col not in have_cols:
             store.x(f"ALTER TABLE acct ADD COLUMN {col} TEXT")
     for stmt in TEAM_SCHEMA.strip().split(";"):
@@ -277,6 +278,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
             out["limits"] = {"usdc_month": usdc(lim["usdc_month"]) if lim["usdc_month"] is not None else None,
                              "gb_month": lim["gb_month"], "apps": {k: usdc(v) for k, v in lim["apps"].items() if v is not None}}
         out["recv_pub"], out["recv_priv"] = a.get("recv_pub"), a.get("recv_priv")
+        out["ctl_pub"] = a.get("ctl_pub")
         if comp is not None:
             out["rules"] = rules_of(comp)
         if a["kind"] == "company":
@@ -603,10 +605,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
         a = need(request)
         pays = payer_of(a)
         if a["kind"] == "member":
-            return {"balance": usdc(balance(pays["id"])), "pays": shown(pays), "member": True, "ledger": [], "refunds": [], "topups": []}
+            return {"balance": usdc(balance(pays["id"])), "pays": shown(pays), "member": True, "ledger": [], "topups": []}
         return {"balance": usdc(balance(a["id"])), "pays": shown(a), "member": False, "ledger": ledger_rows(a["id"]),
-                "asked_back": usdc(asked_back(a["id"])),
-                "refunds": [dict(r) | {"usdc": usdc(r["micro"])} for r in store.q("SELECT id, ts, micro, note, state, done_ts, tx FROM acct_refunds WHERE acct=? ORDER BY id DESC LIMIT 20", (a["id"],))],
                 "topups": [{"amount": usdc(r["amount"]), "micro": r["amount"], "pay_by": r["pay_by"]} for r in
                            store.q("SELECT amount, pay_by FROM acct_topups WHERE acct=? AND done=0 AND pay_by>? ORDER BY created DESC", (a["id"], int(time.time()) - 900))]}
 
@@ -678,19 +678,19 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, money) 
 
     @app.post(api + "/refund")
     async def ask_refund(request: Request):
+        """A balance is spent on INNERNET; it is not paid back."""
+        raise HTTPException(410, "INNERNET does not refund balances. A balance is spent on sends and other uses.")
+
+    @app.post(api + "/ctl")
+    async def set_ctl(request: Request):
+        """The account's machine key: the browser makes it from the vault key and tells it here once. Machines
+        keep the key they first saw and accept settings only when it signed them."""
         guard(request)
         a = need(request)
-        owner_only(a)
-        d = await body(request)
-        left = balance(a["id"]) - asked_back(a["id"])
-        try:
-            want = int(round(float(str(d.get("usdc") or usdc(left))) * 1_000_000))
-        except ValueError:
-            raise HTTPException(422, "usdc is an amount")
-        if want <= 0 or want > left:
-            raise HTTPException(422, f"you can ask for up to {usdc(max(0, left))} USDC")
-        note = re.sub(r"[\x00-\x1f]", " ", str(d.get("note") or ""))[:300]
-        store.x("INSERT INTO acct_refunds(acct, ts, micro, note) VALUES (?,?,?,?)", (a["id"], int(time.time()), want, note))
+        pub = str((await body(request)).get("pub") or "").lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", pub):
+            raise HTTPException(422, "pub: 64 hex characters (an Ed25519 public key)")
+        store.x("UPDATE acct SET ctl_pub=? WHERE id=?", (pub, a["id"]))
         return {"ok": True}
 
     # ---- spending, for Send and later apps ---------------------------------------------------------

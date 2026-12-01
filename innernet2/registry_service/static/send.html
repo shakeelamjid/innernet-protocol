@@ -23,14 +23,12 @@
     <div class="wrap">
       <a class="logo" href="/" title="INNERNET home"><img src="static/logo-white.svg?v=066" alt="INNERNET home" width="90" height="20"></a><a class="logo logo-app" href="#home"><span>Send</span></a>
       <nav class="app-nav" aria-label="Send">
+        <a href="#account" id="nav-home-in" hidden>Home</a>
         <a href="#new" id="nav-new">New send</a>
-        <a href="#sell" id="nav-sell" class="app-only" hidden>Sell</a>
-        <a href="#seek" id="nav-seek" class="app-only" hidden>Seek</a>
         <a href="#sends" id="nav-sends">Your sends</a>
         <a href="#team" id="nav-team" hidden>Company <b id="nav-team-n" class="nav-n" hidden></b></a>
+        <a href="#machines" id="nav-machines" hidden>Machines</a>
         <a href="#home" id="nav-home">All uses</a>
-        <a href="#machines" id="nav-machines" class="app-only" hidden>My machines</a>
-        <a href="/machine/" id="nav-machine" class="app-only" hidden>This machine</a>
       </nav>
       <a class="btn btn-sm acct-btn" href="#account" id="nav-account">Sign in</a>
       <a class="btn btn-sm btn-light acct-btn" href="#signup" id="nav-signup">Create account</a>
@@ -547,7 +545,7 @@
 
         <!-- signed in -->
         <div id="ac-in-view" hidden>
-          <section class="card frame step ac-who">
+          <section class="card frame step ac-who" data-part="home">
             <div class="ac-who-row">
               <div><h2 id="who-name"></h2><p class="dim" id="who-line"></p></div>
               <button class="btn btn-sm" type="button" id="who-out">Sign out</button>
@@ -555,7 +553,17 @@
             <p class="notice" id="who-lock" hidden>This device does not hold your account key. Sign out and sign in again here to see your saved links and PINs.</p>
           </section>
 
-          <section class="card frame step" id="ac-link" hidden>
+          <nav class="launch" id="ac-home" data-part="home" aria-label="Your INNERNET">
+            <a class="lt" href="#new"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 21 3l-8.5 18-2-7.5z"/></svg><strong>Send</strong><span>Seal a file, a note or a form</span></a>
+            <a class="lt" href="#sends"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg><strong>Your sends</strong><span id="tile-sends">Everything you sent</span></a>
+            <a class="lt" href="#machines"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg><strong>Machines</strong><span id="tile-mach">Share a computer, earn USDC</span></a>
+            <a class="lt" href="#balance" id="tile-bal-a"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18M16 14.5h2"/></svg><strong>Balance</strong><span id="tile-bal">Top up to pay from a balance</span></a>
+            <a class="lt" href="#people" id="tile-people" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 20c.6-3.6 3-5.5 6-5.5s5.4 1.9 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.7.7 2.7 2.4 3 5.2"/></svg><strong>People</strong><span id="tile-people-n">Add people, set their limits</span></a>
+            <a class="lt" href="#team" id="tile-team" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H8l-4 4z"/></svg><strong>Company</strong><span>Send inside the company, and the log</span></a>
+            <a class="lt" href="#activity" id="tile-act" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><strong>Activity</strong><span>Who spent what, and when</span></a>
+          </nav>
+
+          <section class="card frame step" id="ac-link" data-part="machines" hidden>
             <h2>Add this machine to your account?</h2>
             <p id="lk-what"></p>
             <p class="note" id="lk-note"></p>
@@ -563,7 +571,7 @@
             <p class="msg" id="lk-msg" role="status"></p>
           </section>
 
-          <section class="card frame step" id="ac-bal">
+          <section class="card frame step" id="ac-bal" data-part="balance">
             <h2>Balance</h2>
             <p class="bal-big" id="bal-amount">0.00 USDC</p>
             <p class="note" id="bal-note"></p>
@@ -576,30 +584,33 @@
                 <div class="inline"><input class="field mono" id="bal-tx" spellcheck="false" autocomplete="off" placeholder="0x…"><button class="btn" type="button" id="bal-check">Check</button></div>
                 <p class="msg" id="bal-msg" role="status"></p>
               </div>
-              <details class="fold-sm"><summary>History</summary><table class="adm ledger"><thead><tr><th>When</th><th>What</th><th>USDC</th></tr></thead><tbody id="bal-ledger"></tbody></table></details>
-              <details class="fold-sm"><summary>Ask for a refund</summary>
-                <p class="note">Unused balance can be refunded by hand, to the wallet it came from. Fees already spent are not refunded.</p>
-                <div class="inline"><input class="field" id="ref-amount" inputmode="decimal" placeholder="USDC"><input class="field" id="ref-note" maxlength="300" placeholder="A note (optional)"><button class="btn" type="button" id="ref-go">Ask</button></div>
-                <ul class="plain" id="ref-list"></ul>
-                <p class="msg" id="ref-msg" role="status"></p>
-              </details>
+              <details class="fold-sm" id="bal-hist"><summary>History</summary><table class="adm ledger"><thead><tr><th>When</th><th>What</th><th>USDC</th></tr></thead><tbody id="bal-ledger"></tbody></table></details>
             </div>
           </section>
 
-          <section class="card frame step" id="ac-things">
+          <section class="card frame step" id="ac-things" data-part="home">
             <h2>Your things</h2>
             <p class="note">Everything sent while signed in, with what you can do now. Links and PINs are under <a href="#sends">Your sends</a>.</p>
             <div class="things" id="things"></div>
           </section>
 
-          <section class="card frame step" id="ac-machines">
-            <h2>Your machines</h2>
-            <p class="note">Every machine you run. To add one, open the INNERNET app on it (or run <code>innernet-provider start</code>) and sign in. Removing one leaves it running.</p>
-            <table class="adm mach"><thead><tr><th>Machine</th><th>State</th><th>Uptime 7d</th><th>Earned 30d</th><th></th></tr></thead><tbody id="mach-list"></tbody></table>
+          <section class="card frame step" id="ac-machines" data-part="machines">
+            <p class="note">Computers you share with INNERNET. Change what each one shares, pause it or delete it here: you do not need its terminal again. Deleting takes INNERNET off the machine completely.</p>
+            <div class="tbl-wrap"><table class="adm mach"><thead><tr><th>Machine</th><th>State</th><th>Uptime 7d</th><th>Earned 30d</th><th></th></tr></thead><tbody id="mach-list"></tbody></table></div>
             <p class="msg" id="mach-msg" role="status"></p>
+            <h3>Add a machine</h3>
+            <p>Run one command on the machine, in a terminal. It checks the machine and shows a link: open it, signed in here, and choose the rest in the browser.</p>
+            <p class="dim">Linux and macOS</p>
+            <div class="cmd-line"><code id="cmd-sh">curl -fsSL https://innernetcorp.com/install.sh | sh</code><button class="btn btn-sm" type="button" data-copy="cmd-sh">Copy</button></div>
+            <p class="dim">Windows (PowerShell)</p>
+            <div class="cmd-line"><code id="cmd-ps">irm https://innernetcorp.com/install.ps1 | iex</code><button class="btn btn-sm" type="button" data-copy="cmd-ps">Copy</button></div>
+            <form class="inline" id="add-form" novalidate>
+              <input class="field mono" id="add-code" placeholder="Or type the code it shows" autocapitalize="characters" spellcheck="false" autocomplete="off" aria-label="Code from the terminal">
+              <button class="btn" type="submit">Add</button>
+            </form>
           </section>
 
-          <section class="card frame step" id="ac-company" hidden>
+          <section class="card frame step" id="ac-company" data-part="people" hidden>
             <h2>Your company</h2>
             <p id="co-status"></p>
             <dl class="txt-rec" id="co-record"></dl>
@@ -615,13 +626,13 @@
             <p class="msg" id="co-msg" role="status"></p>
           </section>
 
-          <section class="card frame step" id="ac-member" hidden>
+          <section class="card frame step" id="ac-member" data-part="home" hidden>
             <h2>Your company</h2>
             <p id="mem-line"></p>
             <p class="note" id="mem-limits"></p>
           </section>
 
-          <section class="card frame step" id="ac-settings">
+          <section class="card frame step" id="ac-settings" data-part="home">
             <h2>Password and recovery</h2>
             <details class="fold-sm"><summary>Change your password</summary>
               <form class="ac-form" id="pw-form" novalidate>
