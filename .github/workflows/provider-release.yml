@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   mac:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     outputs:
       tag: ${{ steps.rel.outputs.tag }}
       new: ${{ steps.rel.outputs.new }}
