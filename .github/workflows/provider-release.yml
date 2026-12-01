@@ -71,6 +71,12 @@ jobs:
       - name: Build the desktop app
         if: steps.rel.outputs.new == 'yes'
         working-directory: provider
+        env:
+          # Optional, for the official release: Apple Developer ID (.p12 in base64 and its password) and an
+          # App Store Connect API key (JSON from `rcodesign encode-app-store-connect-api-key`). Empty: ad-hoc.
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_API_KEY_JSON: ${{ secrets.APPLE_API_KEY_JSON }}
         run: |
           set -eu
           TAG="${{ steps.rel.outputs.tag }}"
