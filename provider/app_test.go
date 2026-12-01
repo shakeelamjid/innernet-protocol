@@ -67,3 +67,13 @@ func TestAppParsesTheSetup(t *testing.T) {
 		t.Fatalf("claim: %q", u)
 	}
 }
+
+func TestWindowKeepsTheSiteCookiesOnHTTP(t *testing.T) {
+	got := localCookie("__Host-innernet_acct=abc; HttpOnly; Path=/; SameSite=strict; Secure; Max-Age=60")
+	if got != "inh_innernet_acct=abc; HttpOnly; Path=/; SameSite=strict; Max-Age=60" {
+		t.Fatal(got)
+	}
+	if siteCookieName("inh_innernet_acct") != "__Host-innernet_acct" || siteCookieName("ins_x") != "__Secure-x" || siteCookieName("t") != "t" {
+		t.Fatal("names back")
+	}
+}

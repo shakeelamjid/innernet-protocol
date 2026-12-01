@@ -9,11 +9,15 @@ import re
 import threading
 import time
 
+import logging
+
 import httpx
+
+log = logging.getLogger(__name__)
 
 TAG = re.compile(r"^provider-v(\d+)\.(\d+)\.(\d+)$")
 FILES = re.compile(r"^(innernet-(provider|app)-(linux|darwin)-(amd64|arm64)|innernet-(provider|app)-windows-(amd64|arm64)\.exe|"
-                   r"INNERNET-Setup-windows-x64\.exe|INNERNET-macOS(-arm64|-intel)?\.zip|INNERNET-linux-(amd64|arm64)\.tar\.gz|"
+                   r"INNERNET-Setup-windows-x64\.exe|INNERNET-macOS(-arm64|-intel)?\.zip|INNERNET-macOS\.dmg|INNERNET-linux-(amd64|arm64)\.tar\.gz|"
                    r"SHA256SUMS|install\.sh|install\.ps1)$")
 
 
@@ -37,13 +41,23 @@ class Releases:
                 tags = [x["tag_name"] for x in r.json() if not x.get("draft") and TAG.match(x.get("tag_name", ""))]
                 if tags:
                     tag = max(tags, key=lambda t: tuple(int(n) for n in TAG.match(t).groups()))
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+            log.warning("release list from GitHub failed: %r", exc)
             tag = ""
-        if not tag:                       # API limit reached: the LATEST file names the release
+        if not tag:                       # API limit reached: GitHub's own "latest release" address names it
+            try:
+                r = self.get(f"https://github.com/{self.repo}/releases/latest", timeout=10, follow_redirects=False)
+                m = re.search(r"/releases/tag/(provider-v\d+\.\d+\.\d+)$", r.headers.get("location", "")) if r.status_code in (301, 302) else None
+                tag = m.group(1) if m else ""
+            except (httpx.HTTPError, AttributeError) as exc:
+                log.warning("latest release address from GitHub failed: %r", exc)
+                tag = ""
+        if not tag:                       # the LATEST file names the release
             try:
                 r = self.get(f"https://raw.githubusercontent.com/{self.repo}/main/provider/LATEST", timeout=10)
                 tag = r.text.strip() if r.status_code == 200 and TAG.match(r.text.strip()) else ""
-            except httpx.HTTPError:
+            except httpx.HTTPError as exc:
+                log.warning("provider/LATEST from GitHub failed: %r", exc)
                 tag = ""
         if tag:
             with self._lock:

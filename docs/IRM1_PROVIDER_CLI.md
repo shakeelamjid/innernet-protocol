@@ -26,7 +26,7 @@ The same program with a window, for people who do not use a terminal. Downloads 
 | System | File | First open |
 |---|---|---|
 | Windows | `INNERNET-Setup-windows-x64.exe` | Installs for this user, no admin; SmartScreen: More info, Run anyway |
-| macOS 11+ (Universal: Apple silicon and Intel) | `INNERNET-macOS.zip` (also under the old names `-arm64` / `-intel`) | System Settings, Privacy & Security, Open Anyway; the app offers to move itself to Applications |
+| macOS 11.3+ (Universal: Apple silicon and Intel) | `INNERNET-macOS.dmg` (drag to Applications); `INNERNET-macOS.zip` for updates | System Settings, Privacy & Security, Open Anyway |
 | Linux | `INNERNET-linux-amd64.tar.gz` / `-arm64` | `./install-linux.sh`: `~/.local/bin`, menu entry, icon |
 
 The app is built with `-X main.flavor=app`: opened without arguments it runs `innernet-provider app`, which serves on
@@ -47,12 +47,17 @@ closes itself 90 seconds after its pages are gone; the background service keeps 
 request; the window answers it with the account session). A machine whose settings are saved but which the network
 does not know yet ("not applied") shows "Finish setting up" with its answers filled in.
 
-**macOS.** One Universal app (both processors in one program, joined by `pack/fatmacho`). Opened from Downloads, it offers
-"Move to Applications" (copies itself to `/Applications/INNERNET.app`, removes the copy, reopens). Updates download
-`INNERNET-macOS.zip`, check it against `SHA256SUMS` and replace the app in place, then reopen: no "INNERNET 2". After a
-move or update the background service is installed again from the new place. The release is ad-hoc signed; with the
-GitHub secrets `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD` and `APPLE_API_KEY_JSON` it is signed with a Developer ID, with
-the hardened runtime, and notarised, and opens with no warning.
+**macOS.** A native Mac app: `pack/mac/INNERNET.swift` is the app's main program, a window with WKWebView (Safari's
+engine), its own menu (Edit for copy and paste, View, Window) and Dock icon. It starts the INNERNET program
+(`Contents/MacOS/innernet-app app --no-window`, with `INNERNET_SHELL=1`), shows the address it prints, uses the Mac open
+and save panels for files, opens other sites in the default browser, and stops the program when the app quits. Opened
+from anywhere but Applications it asks to move itself there. Built on a Mac by `pack/build-mac.sh` (Go for both
+processors and Swift for both, joined with `lipo`), signed ad-hoc, packed as `INNERNET-macOS.dmg` (with a link to
+Applications) and `INNERNET-macOS.zip` (what Update now installs: it replaces the app in place and reopens it). With the
+GitHub secrets `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD` (Developer ID) and `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID`,
+`APPLE_API_ISSUER` (notarisation) the app and the disk image are signed with the hardened runtime and notarised.
+Through the window the site's Secure cookies are kept as plain cookies of 127.0.0.1 (renamed `inh_…`/`ins_…`) and
+renamed back on the way to the site, so sign-in works in any engine.
 
 Setup in the window: a form (name, storage, bandwidth a month, wallet on Base, the provider terms) and **Set up
 this machine**. The window runs `start --mode terminal --yes --service --wallet …` with those answers. When the wallet

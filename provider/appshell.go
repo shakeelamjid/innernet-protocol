@@ -58,7 +58,7 @@ func (s *appServer) siteProxy() http.Handler {
 			var keep []string
 			for _, c := range r.In.Cookies() {
 				if c.Name != "t" {
-					keep = append(keep, c.Name+"="+c.Value)
+					keep = append(keep, siteCookieName(c.Name)+"="+c.Value)
 				}
 			}
 			r.Out.Header.Del("Cookie")
@@ -73,6 +73,15 @@ func (s *appServer) siteProxy() http.Handler {
 				h.Set("Location", local+strings.TrimPrefix(loc, up.Scheme+"://"+up.Host))
 			}
 			h.Del("Strict-Transport-Security")
+			// Cookies the site marks Secure (and names __Host-) are kept by Chromium on http://127.0.0.1 but not by
+			// every engine (Safari's WebKit drops them): here they become plain cookies of 127.0.0.1, renamed back
+			// on the way out. They stay HttpOnly and SameSite=Strict.
+			if sc := h.Values("Set-Cookie"); len(sc) > 0 {
+				h.Del("Set-Cookie")
+				for _, v := range sc {
+					h.Add("Set-Cookie", localCookie(v))
+				}
+			}
 			if csp := h.Get("Content-Security-Policy"); csp != "" {
 				h.Set("Content-Security-Policy", strings.ReplaceAll(csp, "upgrade-insecure-requests", ""))
 			}
@@ -231,7 +240,7 @@ func updateMacApp(tag string) (string, error) {
 // reopenAndExit starts the app at path once this one has gone (the window server is single-instance).
 func reopenAndExit(path string) {
 	_ = os.Remove(appLockPath())
-	_ = exec.Command("/bin/sh", "-c", `sleep 1; /usr/bin/open "$0"`, path).Start()
+	_ = exec.Command("/bin/sh", "-c", `sleep 2; /usr/bin/open "$0"`, path).Start()
 	go func() { time.Sleep(300 * time.Millisecond); os.Exit(0) }()
 }
 
@@ -295,4 +304,37 @@ func fixServicePath() {
 	cmd.Env = append(os.Environ(), "INNERNET_PLAIN=1", "NO_COLOR=1", "INNERNET_FROM_APP=1")
 	hideConsole(cmd)
 	_ = cmd.Run()
+}
+
+const hostPrefix, securePrefix, localHost, localSecure = "__Host-", "__Secure-", "inh_", "ins_"
+
+// localCookie turns the site's Set-Cookie into one this window keeps on http://127.0.0.1.
+func localCookie(v string) string {
+	parts := strings.Split(v, ";")
+	name := strings.TrimSpace(parts[0])
+	switch {
+	case strings.HasPrefix(name, hostPrefix):
+		name = localHost + strings.TrimPrefix(name, hostPrefix)
+	case strings.HasPrefix(name, securePrefix):
+		name = localSecure + strings.TrimPrefix(name, securePrefix)
+	}
+	out := []string{name}
+	for _, p := range parts[1:] {
+		if strings.EqualFold(strings.TrimSpace(p), "secure") {
+			continue
+		}
+		out = append(out, strings.TrimSpace(p))
+	}
+	return strings.Join(out, "; ")
+}
+
+// siteCookieName gives a cookie kept by the window its name on the site again.
+func siteCookieName(n string) string {
+	switch {
+	case strings.HasPrefix(n, localHost):
+		return hostPrefix + strings.TrimPrefix(n, localHost)
+	case strings.HasPrefix(n, localSecure):
+		return securePrefix + strings.TrimPrefix(n, localSecure)
+	}
+	return n
 }

@@ -49,7 +49,7 @@ var (
 	reOneTime    = regexp.MustCompile(`^\s*Code:\s+(\S+)`)
 	reClaimURL   = regexp.MustCompile(`https?://\S+/(claim|setup)\S*`)
 	rePayURL     = regexp.MustCompile(`https?://\S+/payout\S*#receiver=\S+`)
-	appIdleAfter = 90 * time.Second
+	appIdleAfter = 30 * time.Minute // a browser window: the INNERNET pages call no API while you only read
 )
 
 type appJob struct {
@@ -134,7 +134,7 @@ func runApp(listen string, noWindow, container bool) error {
 	go func() {
 		for range time.Tick(5 * time.Second) {
 			s.mu.Lock()
-			idle := !s.container && time.Since(s.seen) > appIdleAfter && (s.job == nil || s.job.Done)
+			idle := !s.container && !inShell() && time.Since(s.seen) > appIdleAfter && (s.job == nil || s.job.Done)
 			s.mu.Unlock()
 			if idle {
 				_ = srv.Close()
@@ -275,7 +275,7 @@ func (s *appServer) handleState(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	out["move"] = shouldMove()
+	out["move"] = shouldMove() && !inShell() // the Mac app's window asks itself
 	if code, ok := machineCode(); ok {
 		out["code"] = code
 	}
@@ -511,8 +511,15 @@ func (s *appServer) handleOpen(w http.ResponseWriter, r *http.Request) {
 
 // openAppWindow opens the page in its own window, without the browser's address bar, when a
 // Chromium browser (Edge, Chrome, Brave, Chromium) is there; otherwise as a normal browser tab.
+// inShell: the Mac app's own window (pack/mac/INNERNET.swift) shows the pages and decides when to stop.
+func inShell() bool { return os.Getenv("INNERNET_SHELL") == "1" }
+
 func openAppWindow(url string) {
 	if os.Getenv("INNERNET_APP_BROWSER") == "none" {
+		return
+	}
+	if inShell() { // another page (the payout contract, the terms): the person's own browser, with their wallet
+		openBrowser(url)
 		return
 	}
 	flags := []string{"--app=" + url, "--window-size=560,820", "--no-first-run"}

@@ -44,7 +44,7 @@ def test_latest_picks_the_highest_published_release_and_falls_back():
         "https://github.com/owner/repo/releases/download/provider-v0.6.0/innernet-provider-darwin-arm64"
     for tag, name in (("v1.0.0", "SHA256SUMS"), ("provider-v0.6.0", "../secrets"), ("provider-v0.6.0", "x.exe")):
         assert r.file_url(tag, name) is None
-    for name in ("INNERNET-Setup-windows-x64.exe", "INNERNET-macOS.zip", "INNERNET-macOS-arm64.zip", "INNERNET-macOS-intel.zip", "INNERNET-linux-amd64.tar.gz",
+    for name in ("INNERNET-Setup-windows-x64.exe", "INNERNET-macOS.dmg", "INNERNET-macOS.zip", "INNERNET-macOS-arm64.zip", "INNERNET-macOS-intel.zip", "INNERNET-linux-amd64.tar.gz",
                  "innernet-app-windows-amd64.exe", "innernet-app-linux-arm64"):                  # the desktop app
         assert r.file_url("provider-v0.8.0", name).endswith("/provider-v0.8.0/" + name)
     assert r.file_url("provider-v0.8.0", "INNERNET-macOS-x86.zip") is None
@@ -80,3 +80,9 @@ def test_installer_uses_the_download_address_and_checks_the_sum(tmp_path):
     bad = subprocess.run(["sh", str(ROOT / "provider/install.sh")], env=env, capture_output=True, text=True, timeout=60)
     assert bad.returncode != 0 and "checksum mismatch" in bad.stderr
     srv.shutdown()
+
+
+def test_download_buttons_let_github_find_the_latest_release():
+    r = Releases("owner/repo", get=lambda url, **kw: (_ for _ in ()).throw(AssertionError("no lookup needed")))
+    assert r.latest_file_url("INNERNET-macOS.zip") == "https://github.com/owner/repo/releases/latest/download/INNERNET-macOS.zip"
+    assert r.latest_file_url("../etc/passwd") is None
