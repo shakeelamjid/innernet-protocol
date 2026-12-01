@@ -3,8 +3,8 @@ name: provider-release
 # A release is made by itself when provider/LATEST names a version that has no release yet:
 # bump provider/LATEST (e.g. provider-v0.4.2) in the same upload as the provider changes.
 # Installed providers then update themselves (start, and serve every 6 hours).
-# Two jobs: the Mac app (native window, disk image) is built on a Mac; everything else on Linux, which
-# then publishes the release with both.
+# One job on Linux: the command-line tool for every system, and the two install scripts. Machines are added
+# with one command (install.sh or install.ps1) and set up in the browser; there is no desktop app.
 on:
   push:
     branches: [main]
@@ -16,11 +16,8 @@ permissions:
   contents: write
 
 jobs:
-  mac:
-    runs-on: macos-15-intel
-    outputs:
-      tag: ${{ steps.rel.outputs.tag }}
-      new: ${{ steps.rel.outputs.new }}
+  build:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Which release
@@ -42,50 +39,18 @@ jobs:
         with:
           go-version: "1.23"
           cache: false
-      - name: Build the Mac app and disk image
-        if: steps.rel.outputs.new == 'yes'
-        working-directory: provider
-        env:
-          # Optional, for the official release: Developer ID certificate (.p12 in base64) and its password, and an
-          # App Store Connect API key (the .p8 text, its key ID and issuer ID) for notarisation. Empty: ad-hoc.
-          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
-          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
-          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
-        run: |
-          set -eu
-          TAG="${{ steps.rel.outputs.tag }}"
-          sh pack/build-mac.sh "$RUNNER_TEMP/mac" "${TAG#provider-v}"
-      - uses: actions/upload-artifact@v4
-        if: steps.rel.outputs.new == 'yes'
-        with:
-          name: mac
-          path: ${{ runner.temp }}/mac/*
-          if-no-files-found: error
-
-  build:
-    needs: mac
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        if: needs.mac.outputs.new == 'yes'
-        with:
-          go-version: "1.23"
-          cache: false
       - name: Test
-        if: needs.mac.outputs.new == 'yes'
+        if: steps.rel.outputs.new == 'yes'
         working-directory: provider
         run: go test ./...
       - name: Build all systems
-        if: needs.mac.outputs.new == 'yes'
+        if: steps.rel.outputs.new == 'yes'
         working-directory: provider
         env:
           CGO_ENABLED: "0"
         run: |
           set -eu
-          TAG="${{ needs.mac.outputs.tag }}"
+          TAG="${{ steps.rel.outputs.tag }}"
           VERSION="${TAG#provider-v}"
           mkdir -p "$RUNNER_TEMP/dist"
           for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
@@ -95,34 +60,19 @@ jobs:
               -o "$RUNNER_TEMP/dist/innernet-provider-$os-$arch$ext" .
           done
           cp install.sh install.ps1 "$RUNNER_TEMP/dist/"
-      - name: Tools for the desktop app
-        if: needs.mac.outputs.new == 'yes'
-        run: sudo apt-get update -q && sudo apt-get install -y -q nsis zip
-      - name: Build the desktop app (Windows, Linux)
-        if: needs.mac.outputs.new == 'yes'
-        working-directory: provider
-        run: |
-          set -eu
-          TAG="${{ needs.mac.outputs.tag }}"
-          sh pack/build.sh "$RUNNER_TEMP/dist" "${TAG#provider-v}"
-      - uses: actions/download-artifact@v4
-        if: needs.mac.outputs.new == 'yes'
-        with:
-          name: mac
-          path: ${{ runner.temp }}/dist
       - name: Checksums
-        if: needs.mac.outputs.new == 'yes'
+        if: steps.rel.outputs.new == 'yes'
         run: cd "$RUNNER_TEMP/dist" && sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Publish release
-        if: needs.mac.outputs.new == 'yes'
+        if: steps.rel.outputs.new == 'yes'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.mac.outputs.tag }}
+          TAG: ${{ steps.rel.outputs.tag }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             exec gh release upload "$TAG" "$RUNNER_TEMP"/dist/* --clobber
           fi
           gh release create "$TAG" "$RUNNER_TEMP"/dist/* --target "$GITHUB_SHA" \
             --title "innernet-provider ${TAG#provider-v}" \
-            --notes "IRM-1 draft provider: the command-line tool (innernet-provider-*) and the desktop app (INNERNET-*, innernet-app-*). Mac: open INNERNET-macOS.dmg and drag INNERNET to Applications. Not signed by Microsoft or notarised by Apple yet. Verify downloads against SHA256SUMS. Installed machines update themselves." \
+            --notes "IRM-1 draft provider. Add a machine with one command: curl -fsSL https://innernetcorp.com/install.sh | sh (Linux, macOS) or irm https://innernetcorp.com/install.ps1 | iex (Windows). It shows a link; everything else is chosen in your INNERNET account in the browser. Verify downloads against SHA256SUMS. Installed machines update themselves." \
             --latest
