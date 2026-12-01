@@ -26,19 +26,35 @@ The same program with a window, for people who do not use a terminal. Downloads 
 | System | File | First open |
 |---|---|---|
 | Windows | `INNERNET-Setup-windows-x64.exe` | Installs for this user, no admin; SmartScreen: More info, Run anyway |
-| macOS (Apple silicon / Intel) | `INNERNET-macOS-arm64.zip` / `INNERNET-macOS-intel.zip` | Drag to Applications; System Settings, Privacy & Security, Open Anyway |
+| macOS 11+ (Universal: Apple silicon and Intel) | `INNERNET-macOS.zip` (also under the old names `-arm64` / `-intel`) | System Settings, Privacy & Security, Open Anyway; the app offers to move itself to Applications |
 | Linux | `INNERNET-linux-amd64.tar.gz` / `-arm64` | `./install-linux.sh`: `~/.local/bin`, menu entry, icon |
 
-The app is built with `-X main.flavor=app`: opened without arguments it runs `innernet-provider app`, which serves a page
-on `127.0.0.1` (random port, random token handed to the window once, checked host name, a custom header on every
-change) and opens it as an app window in Edge, Chrome or Brave, or as a browser tab. Its buttons run the terminal
-commands (`start --mode web`, `status`, `pause`, `resume`, `service install`, `login`, `update`), so the window and the
-terminal always do the same. The setup's question about reaching the machine (test the port again, or connect out)
-is answered with two buttons. The window closes itself 90 seconds after its page is gone; the background service
-keeps serving. One window per computer: opening the app again brings back the running one.
+The app is built with `-X main.flavor=app`: opened without arguments it runs `innernet-provider app`, which serves on
+`127.0.0.1:47827` (a fixed port, so the window's origin and its browser storage stay the same between launches; any
+free port if it is taken) and opens an app window in Edge, Chrome or Brave, or a browser tab.
 
-Setup in the window, no terminal and no website: **Sign in** (the page opens; sign in or create an account; press
-Add this machine), then a form (name, storage, bandwidth a month, wallet on Base, the provider terms) and **Set up
+**One window, the whole INNERNET app.** The window opens on the INNERNET site, passed through this program: sign in or
+create an account first, then New send, Sell, Seek, Your sends, Company, My machines (in the account) and This machine
+(`/machine/`, served by the program). Because the site and the machine page share one origin, one sign-in covers both.
+Only the INNERNET site is reachable through it; the program rewrites the Origin and Referer of the window's calls to the
+site's, keeps its own window token to itself, and drops HSTS and upgrade-insecure-requests for the local address.
+The window's own page and API (`/machine/`, `/api/`) need the token handed to the window once (cookie), the checked
+host name, and a custom header on every change. Its buttons run the terminal commands (`start --mode terminal`,
+`status`, `pause`, `resume`, `service install`, `update`), so the window and the terminal always do the same. The window
+closes itself 90 seconds after its pages are gone; the background service keeps serving. One window per computer.
+
+**This machine.** Signed in, "Add this machine to @name" adds it to the account in one click (the machine signs a link
+request; the window answers it with the account session). A machine whose settings are saved but which the network
+does not know yet ("not applied") shows "Finish setting up" with its answers filled in.
+
+**macOS.** One Universal app (both processors in one program, joined by `pack/fatmacho`). Opened from Downloads, it offers
+"Move to Applications" (copies itself to `/Applications/INNERNET.app`, removes the copy, reopens). Updates download
+`INNERNET-macOS.zip`, check it against `SHA256SUMS` and replace the app in place, then reopen: no "INNERNET 2". After a
+move or update the background service is installed again from the new place. The release is ad-hoc signed; with the
+GitHub secrets `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD` and `APPLE_API_KEY_JSON` it is signed with a Developer ID, with
+the hardened runtime, and notarised, and opens with no warning.
+
+Setup in the window: a form (name, storage, bandwidth a month, wallet on Base, the provider terms) and **Set up
 this machine**. The window runs `start --mode terminal --yes --service --wallet …` with those answers. When the wallet
 has no payout contract yet, the window opens the payout page (QR for a phone wallet, or a browser wallet) and goes on
 by itself once the contract exists. The network is the one the registry takes payments on (`/v1/config`); when it takes

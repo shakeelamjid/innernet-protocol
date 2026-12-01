@@ -10,20 +10,30 @@
 </head>
 <body>
   <header class="top">
-    <img src="logo.svg" alt="INNERNET" class="logo">
-    <span class="what">Machine</span>
+    <a href="/registry/send#new"><img src="logo.svg" alt="INNERNET" class="logo"></a>
+    <nav class="nav" id="nav" aria-label="INNERNET">
+      <a href="/registry/send#new">New send</a>
+      <a href="/registry/send#sell">Sell</a>
+      <a href="/registry/send#seek">Seek</a>
+      <a href="/registry/send#sends">Your sends</a>
+      <a href="/registry/send#team" id="nav-team" hidden>Company</a>
+      <a href="/registry/send#machines">My machines</a>
+      <a href="/machine/" class="on">This machine</a>
+    </nav>
+    <span class="spacer"></span>
+    <a class="who" href="/registry/send#account" id="who">Sign in</a>
     <span class="ver" id="ver"></span>
   </header>
 
+  <div class="upd" id="move" hidden role="status"><span>INNERNET is running from your Downloads folder. Move it to Applications so it stays put and updates itself.</span><button class="btn main" type="button" id="move-go">Move to Applications</button></div>
   <div class="upd" id="upd" hidden role="status"><span id="upd-text"></span><button class="btn main" type="button" id="upd-go">Update now</button></div>
   <main>
     <!-- the account this machine belongs to: on every screen but a running job -->
     <div class="acct" id="acct" hidden>
       <div><span class="label">Account</span><strong id="ac-h">…</strong><em id="ac-sub"></em></div>
       <div class="row">
-        <button class="btn main" type="button" id="ac-link">Sign in</button>
-        <button class="btn" type="button" id="ac-reopen" hidden>Open the sign-in page again</button>
-        <button class="btn" type="button" id="ac-cancel" hidden>Cancel</button>
+        <a class="btn main" href="/registry/send#account" id="ac-signin">Sign in or create an account</a>
+        <button class="btn main" type="button" id="ac-link" hidden>Add this machine</button>
         <button class="btn" type="button" id="ac-unlink" hidden>Remove from account</button>
       </div>
       <p class="msg" id="ac-msg" role="status"></p>

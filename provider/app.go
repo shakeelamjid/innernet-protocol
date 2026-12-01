@@ -87,7 +87,7 @@ func cmdApp(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	return runApp("127.0.0.1:0", *noWindow, false)
+	return runApp("127.0.0.1:"+appPort, *noWindow, false)
 }
 
 // runApp serves the window's page. listen 127.0.0.1:0 is the desktop app; another address is the
@@ -108,8 +108,14 @@ func runApp(listen string, noWindow, container bool) error {
 		exe = p
 	}
 	ln, err := net.Listen("tcp", listen)
+	if err != nil && !container {
+		ln, err = net.Listen("tcp", "127.0.0.1:0") // the usual port is taken: any port works, sign-in is asked again
+	}
 	if err != nil {
 		return err
+	}
+	if !container {
+		go fixServicePath()
 	}
 	tb := make([]byte, 24)
 	if _, err := rand.Read(tb); err != nil {
@@ -184,13 +190,28 @@ func (s *appServer) routes() http.Handler {
 	mux.HandleFunc("/api/open", s.handleOpen)
 	mux.HandleFunc("/api/link", s.handleLink)
 	mux.HandleFunc("/api/setup", s.handleSetup)
+	mux.HandleFunc("/api/mac", s.handleMac)
+	mux.Handle("/machine/", http.StripPrefix("/machine", files))
+	site := s.siteProxy()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if t := r.URL.Query().Get("t"); t != "" && r.URL.Path == "/" {
 			http.SetCookie(w, &http.Cookie{Name: "t", Value: t, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
-		files.ServeHTTP(w, r)
+		if r.URL.Path == "/" { // the window opens on the INNERNET app: sign in or register first
+			to := "/registry/send"
+			if s.container {
+				to = "/machine/"
+			}
+			http.Redirect(w, r, to, http.StatusSeeOther)
+			return
+		}
+		if s.container { // a server's page shows only the machine
+			http.NotFound(w, r)
+			return
+		}
+		site.ServeHTTP(w, r)
 	})
 	return s.guard(mux)
 }
@@ -206,18 +227,23 @@ func (s *appServer) guard(next http.Handler) http.Handler {
 		if c, err := r.Cookie("t"); err == nil && got == "" {
 			got = c.Value
 		}
-		if subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
+		// The window's own pages and API need the token. The INNERNET site passed through needs none: it is
+		// the public site, its cookies are SameSite=Strict, and some of its calls send no cookies at all.
+		own := r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/machine/") || s.container
+		if own && subtle.ConstantTimeCompare([]byte(got), []byte(s.token)) != 1 {
 			http.Error(w, "open this window from the INNERNET app", http.StatusForbidden)
 			return
 		}
-		if r.Method == http.MethodPost && r.Header.Get("X-App") != "1" {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("X-App") != "1" {
 			http.Error(w, "missing header", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/machine/") {
+			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		s.mu.Lock()
 		s.seen = time.Now()
 		s.mu.Unlock()
@@ -236,15 +262,20 @@ func (s *appServer) handleState(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	if s.latest != "" && newer(s.latest, version) {
 		out["update"] = map[string]any{"version": strings.TrimPrefix(s.latest, "provider-v"),
-			"how": map[bool]string{true: "image", false: map[bool]string{true: "download", false: "self"}[flavor == "app" && runtime.GOOS == "darwin"]}[s.container]}
+			"how": map[bool]string{true: "image", false: map[bool]string{true: "mac", false: "self"}[appBundle() != ""]}[s.container]}
 	}
 	s.mu.Unlock()
 	if c, err := loadConfig(); err == nil {
 		out["machine"] = map[string]any{"name": c.Name, "port": c.Port, "network": c.Network, "storage_gib": c.Storage, "relay_gib": c.RelayCap}
 		if alreadySetUp() {
-			out["status"] = s.cachedStatus(c, r.URL.Query().Get("fresh") == "1")
+			st := s.cachedStatus(c, r.URL.Query().Get("fresh") == "1")
+			out["status"] = st
+			if st != nil && st.Registry == nil && st.RegError == "not applied yet" {
+				out["set_up"], out["unfinished"] = false, true // saved here, never reached the network: finish it
+			}
 		}
 	}
+	out["move"] = shouldMove()
 	if code, ok := machineCode(); ok {
 		out["code"] = code
 	}

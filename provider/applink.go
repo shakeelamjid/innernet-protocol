@@ -32,6 +32,7 @@ type linkView struct {
 	Expires  int64  `json:"expires_at,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Checked  int64  `json:"checked_at,omitempty"`
+	Code     string `json:"code,omitempty"` // only in the answer to "code": the window adds the machine itself
 }
 
 type linker struct {
@@ -140,6 +141,7 @@ func (l *linker) start(open func(string)) (linkView, error) {
 	l.view = a.linkView
 	l.view.Waiting, l.view.URL, l.view.Expires, l.view.Error = true, a.URL, a.Expires, ""
 	v := l.view
+	v.Code = a.Code
 	l.mu.Unlock()
 	open(a.URL)
 	go l.watch(gen, a.Poll, a.Expires)
@@ -253,6 +255,8 @@ func (s *appServer) handleLink(w http.ResponseWriter, r *http.Request) {
 	switch d.Do {
 	case "link":
 		v, err = s.link.start(openAppWindow)
+	case "code": // the window is signed in to the account: it adds the machine with this code itself
+		v, err = s.link.start(func(string) {})
 	case "unlink":
 		v, err = s.link.unlink()
 	case "cancel":

@@ -638,7 +638,7 @@ func afterSetup(quiet, wantService bool) {
 			[2]string{"Hours", describeHours(c.Hours)})
 	}
 	rows = append(rows, [2]string{"Details", detailsPath()},
-		[2]string{"Your machines", strings.TrimSuffix(appRegistry(), "/v1")+"/send#account"},
+		[2]string{"Your machines", strings.TrimSuffix(appRegistry(), "/v1") + "/send#account"},
 		[2]string{"Next", "innernet-provider status"})
 	box("You are set up", rows)
 	fmt.Println(dim("  The registry checks your machine for a while, then lists it. Keep it online."))

@@ -48,8 +48,14 @@ func TestAppGuard(t *testing.T) {
 	if c := do("GET", "/?t=tok", "127.0.0.1:5555", "", ""); c != 303 {
 		t.Fatalf("the token in the first address sets the cookie: %d", c)
 	}
-	if c := do("GET", "/index.html", "127.0.0.1:5555", "tok", ""); c != 200 && c != 301 {
+	if c := do("GET", "/machine/index.html", "127.0.0.1:5555", "tok", ""); c != 200 && c != 301 {
 		t.Fatalf("page: %d", c)
+	}
+	if c := do("GET", "/machine/index.html", "127.0.0.1:5555", "", ""); c != 403 {
+		t.Fatalf("the window's own page needs the token: %d", c)
+	}
+	if c := do("GET", "/", "127.0.0.1:5555", "tok", ""); c != 303 {
+		t.Fatalf("the window opens on the INNERNET app: %d", c)
 	}
 }
 

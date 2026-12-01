@@ -410,15 +410,28 @@
     $('quick').hidden = true; $('form').hidden = false; $('use-name').hidden = false; $('levels').hidden = !lim.paid.on; if (wizard.go) wizard.go(0); requote();
   }
 
-  function view(name) {
+  // Inside the INNERNET desktop app the page is served on 127.0.0.1: the menu adds Sell, Seek and the machines.
+  const IN_APP = location.hostname === '127.0.0.1';
+  function view(name, tab) {
     document.querySelectorAll('[data-view]').forEach(function (v) { v.hidden = v.dataset.view !== name; });
-    ['new', 'sends', 'home', 'account', 'team'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === name); });
+    const on = tab || name;
+    ['new', 'sends', 'home', 'account', 'team', 'sell', 'seek', 'machines'].forEach(function (n) { $('nav-' + n).classList.toggle('on', n === on); });
     window.scrollTo(0, 0);
   }
+  function only(g) {                                       // Sell and Seek show just their uses
+    document.querySelectorAll('#recipes [data-g]').forEach(function (n) { n.hidden = !!g && n.dataset.g !== g; });
+    document.body.classList.toggle('one-group', !!g);
+  }
+  function toGroup(id) { const g = $(id); if (g) setTimeout(function () { g.scrollIntoView({ block: 'start' }); }, 30); }
   function route() {
     const h = location.hash.replace('#', '');
     if (busy && h !== 'new') return;
+    if (IN_APP && !h && !signedIn()) { location.replace('#account'); return; }   // the app opens on sign in / register
+    if (h !== 'sell' && h !== 'seek') only(null);
     if (h === 'sends') { view('sends'); renderSent(); }
+    else if (h === 'sell') { only('sell'); view('home', 'sell'); }
+    else if (h === 'seek') { only('collect'); view('home', 'seek'); }
+    else if (h === 'machines') { view('account', 'machines'); Promise.resolve(AUI.render()).then(function () { toGroup(signedIn() ? 'ac-machines' : 'ac-title'); }); }
     else if (h === 'account') { view('account'); AUI.render(); }
     else if (h.indexOf('machine=') === 0) { try { sessionStorage.setItem('innernet-machine-link', h.slice(8)); } catch (e) { /* private mode */ } history.replaceState(null, '', '#account'); view('account'); AUI.render(); }
     else if (h === 'team') { if (window.InnernetTeam && $('nav-team').hidden === false) { view('team'); window.InnernetTeam.show(); } else { location.hash = 'account'; } }
@@ -1274,7 +1287,7 @@
     lim = await (await St.api('GET', '/limits')).json();
     $('ac-pay').addEventListener('change', requote); $('ac-show').addEventListener('change', function () { $('ac-show').dataset.touched = '1'; });
     const T = window.InnernetTeam; if (T) T.start();
-    AUI.start({ onIn: function () { acctBox(); if (T) T.nav(); return sync(); }, onOut: function () { acctBox(); if (T) T.nav(); return dropAccountRecords(); }, onChange: function () { acctBox(); if (T) T.nav(); } });
+    AUI.start({ onIn: function () { acctBox(); if (T) T.nav(); if (IN_APP && sessionStorage.getItem('innernet-app-first') !== '0') { try { sessionStorage.setItem('innernet-app-first', '0'); } catch (e) { /* private */ } setTimeout(function () { location.href = '/machine/'; }, 400); } return sync(); }, onOut: function () { acctBox(); if (T) T.nav(); return dropAccountRecords(); }, onChange: function () { acctBox(); if (T) T.nav(); } });
     await A.init().catch(function () { return null; });
     AUI.setNav(); if (T) T.nav();
     if (signedIn()) sync().catch(function () {});
@@ -1335,7 +1348,8 @@
     GROUPS.forEach(function (g) {
       const grid = el('div', null, 'uses');
       USES.forEach(function (u) { if ((INFO[u[0]] || ['send'])[0] !== g[0]) return; const b = el('button', null, 'use'); b.type = 'button'; b.dataset.r = u[0]; b.append(el('strong', u[1]), el('span', u[2])); grid.append(b); });
-      $('recipes').append(el('h2', g[1], 'grp'), grid);
+      const hd = el('h2', g[1], 'grp'); hd.id = 'grp-' + g[0]; hd.dataset.g = grid.dataset.g = g[0];
+      $('recipes').append(hd, grid);
     });
     $('exp').addEventListener('click', async function () { St.download('innernet-send-backup.json', new Blob([JSON.stringify({ type: 'innernet-send-backup/1', sent: await St.sent() })], { type: 'application/json' })); });
     $('imp').addEventListener('change', async function () {
@@ -1352,6 +1366,7 @@
     $('o-form-add').addEventListener('click', function () { addRow({}); });
     wizard();
     const use = new URLSearchParams(location.search).get('use');
+    if (IN_APP) { document.body.classList.add('in-app'); document.querySelector('.app-top .logo').href = '#new'; document.querySelectorAll('.app-only').forEach(function (a) { a.hidden = false; }); }
     window.addEventListener('hashchange', route);
     document.querySelectorAll('a[href="#new"]').forEach(function (a) { a.addEventListener('click', function (e) { e.preventDefault(); choose(null); }); });
     if (use && USES.some(function (u) { return u[0] === use; })) { const wantFull = new URLSearchParams(location.search).get('full') === '1'; history.replaceState(null, '', location.pathname); choose(use, wantFull); }

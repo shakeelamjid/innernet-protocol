@@ -13,7 +13,7 @@
   }
   function show(v) {
     ['v-start', 'v-job', 'v-home'].forEach(function (id) { $(id).hidden = id !== v; });
-    $('acct').hidden = v === 'v-job';
+    $('acct').hidden = v === 'v-job' || !!(st && st.container);
   }
   function say(id, text, bad) { $(id).textContent = text || ''; $(id).classList.toggle('error', !!bad); }
   function ago(ts) {
@@ -24,42 +24,63 @@
   const LABEL = { testing: 'Being checked', listed: 'Listed', paused: 'Paused', leaving: 'Leaving', suspended: 'Suspended', gone: 'Not heard from', removed: 'Removed' };
   const JOBS = { pause: 'Pausing new files', resume: 'Taking new files again', service: 'Running in the background', unservice: 'Stopping the background service', update: 'Checking for updates' };
 
-  // ---- the account ------------------------------------------------------------------------------
+  // ---- the account: the same sign-in as the rest of the window -----------------------------------
+  let me = null;
+  async function site(method, path, body) {
+    const r = await fetch('/registry/acct/api' + path, { method: method, cache: 'no-store', headers: body === undefined ? { 'x-innernet': '1' } : { 'Content-Type': 'application/json', 'x-innernet': '1' }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const t = await r.text(); let d = {}; try { d = t ? JSON.parse(t) : {}; } catch (e) { /* not json */ }
+    if (!r.ok) throw new Error((d && (typeof d.detail === 'string' ? d.detail : '')) || r.statusText || 'INNERNET is not reachable');
+    return d;
+  }
+  async function who() {
+    try { me = (await site('GET', '/me')).me; } catch (e) { me = undefined; }
+    const name = me ? (me.kind === 'person' ? '@' + me.name : me.name) : '';
+    $('who').textContent = me ? name : 'Sign in';
+    $('nav-team').hidden = !(me && (me.kind === 'company' || me.kind === 'member'));
+  }
   function paintLink(v) {
     lk = v;
+    const name = me ? (me.kind === 'person' ? '@' + me.name : me.name) : '';
     const when = v.linked_at ? new Date(v.linked_at * 1000).toLocaleDateString() : '';
-    $('ac-h').textContent = v.waiting ? 'Waiting for you to add this machine' : v.linked ? v.account : 'Not signed in';
-    $('ac-sub').textContent = v.waiting ? 'On the page that opened: sign in (or create an account), then press Add this machine.'
-      : v.linked ? (v.display ? v.display + ' · ' : '') + 'this machine is in your account' + (when ? ' since ' + when : '') + '.'
-      : st && st.set_up ? 'This machine runs, but is in no account. Sign in to see it with your other machines.'
-      : 'Sign in to your INNERNET account first. No account yet? You can create one on the page that opens.';
-    $('ac-link').hidden = !!(v.waiting || v.linked);
-    $('ac-reopen').hidden = $('ac-cancel').hidden = !v.waiting;
-    $('ac-unlink').hidden = !v.linked;
+    const mine = v.linked && me && v.account === name;
+    $('ac-h').textContent = v.linked ? 'In ' + v.account : me ? 'Not in your account yet' : 'Not signed in';
+    $('ac-sub').textContent = v.linked ? (mine ? 'You see it under My machines' + (when ? ', since ' + when : '') + '.' : 'Signed in here as ' + (name || 'nobody') + '. Sign in as ' + v.account + ' to manage it, or add it to your account.')
+      : me ? 'Add it to ' + name + ' to set it up and see it with your other machines.'
+      : 'Sign in, or create an account, to set up this machine. It is free.';
+    $('ac-signin').hidden = !!me;
+    $('ac-link').hidden = !me || !!mine;
+    $('ac-link').textContent = me ? 'Add this machine to ' + name : 'Add this machine';
+    $('ac-unlink').hidden = !mine;
     say('ac-msg', v.error || '', !!v.error);
-    $('setup-fields').disabled = !v.linked;
-    $('f-go').title = v.linked ? '' : 'Sign in first';
+    $('setup-fields').disabled = !mine;
     clearTimeout(lkTimer);
-    lkTimer = setTimeout(link, v.waiting ? 2000 : 60000);
+    lkTimer = setTimeout(function () { link(); }, 60000);
   }
   async function link(fresh) {
+    await who();
     try { paintLink(await call('/api/link' + (fresh ? '?fresh=1' : ''))); }
     catch (e) { say('ac-msg', e.message, true); clearTimeout(lkTimer); lkTimer = setTimeout(link, 15000); }
   }
-  async function linkDo(what, btn) {
-    btn.disabled = true;
-    try { paintLink(await call('/api/link', { do: what })); }
-    catch (e) { say('ac-msg', e.message, true); }
-    btn.disabled = false;
-  }
-  $('ac-link').addEventListener('click', function () { linkDo('link', $('ac-link')); });
-  $('ac-reopen').addEventListener('click', function () { linkDo('reopen', $('ac-reopen')); });
-  $('ac-cancel').addEventListener('click', function () { linkDo('cancel', $('ac-cancel')); });
-  $('ac-unlink').addEventListener('click', function () {
+  $('ac-link').addEventListener('click', async function () {                     // one click: signed in already
+    const b = $('ac-link'); b.disabled = true; say('ac-msg', '');
+    try {
+      const ask = await call('/api/link', { do: 'code' });
+      await site('POST', '/machines/link', { code: ask.code });
+      paintLink(await call('/api/link', { do: 'cancel' }));       // the request is answered: read the state afresh
+    } catch (e) { say('ac-msg', e.message, true); }
+    b.disabled = false;
+  });
+  $('ac-unlink').addEventListener('click', async function () {
     const b = $('ac-unlink');
     if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Remove: press again'; setTimeout(function () { b.dataset.sure = ''; b.textContent = 'Remove from account'; }, 4000); return; }
-    b.dataset.sure = ''; b.textContent = 'Remove from account';
-    linkDo('unlink', b);
+    b.dataset.sure = ''; b.textContent = 'Remove from account'; b.disabled = true;
+    try { paintLink(await call('/api/link', { do: 'unlink' })); } catch (e) { say('ac-msg', e.message, true); }
+    b.disabled = false;
+  });
+  $('move-go').addEventListener('click', async function () {
+    const b = $('move-go'); b.disabled = true;
+    try { await call('/api/mac', { do: 'move' }); $('move').querySelector('span').textContent = 'Moved. INNERNET opens again from Applications…'; b.hidden = true; }
+    catch (e) { $('move').querySelector('span').textContent = e.message; b.disabled = false; }
   });
 
   // ---- setup ------------------------------------------------------------------------------------
@@ -77,8 +98,9 @@
   }
   function showStart() {
     show('v-start');
-    $('st-h').textContent = editing ? 'Change what you share' : 'Set up this machine';
-    $('f-go').textContent = editing ? 'Save and sign again' : 'Set up this machine';
+    $('st-h').textContent = editing ? 'Change what you share' : st && st.unfinished ? 'Finish setting up this machine' : 'Set up this machine';
+    $('st-lede').textContent = st && st.unfinished && !editing ? 'Its settings are saved on this computer, but it never reached the network. Check them and press the button.' : 'Share spare storage and bandwidth with INNERNET and get paid in USDC on Base. The machine key stays on this computer.';
+    $('f-go').textContent = editing ? 'Save and sign again' : st && st.unfinished ? 'Finish setting up' : 'Set up this machine';
     $('f-back').hidden = !editing;
     fillForm();
   }
@@ -153,9 +175,11 @@
       const u = st.update;
       $('upd').hidden = !u;
       if (u) {
-        $('upd-text').textContent = 'Version ' + u.version + ' is ready.' + (u.how === 'image' ? ' Pull the new image to update.' : u.how === 'download' ? ' Download it and replace INNERNET in Applications.' : '');
-        $('upd-go').textContent = u.how === 'download' ? 'Download' : 'Update now'; $('upd-go').hidden = u.how === 'image';
+        $('upd-text').textContent = 'Version ' + u.version + ' is ready.' + (u.how === 'image' ? ' Pull the new image to update.' : '');
+        $('upd-go').textContent = 'Update now'; $('upd-go').hidden = u.how === 'image'; $('upd-go').dataset.how = u.how;
       }
+      $('move').hidden = !st.move;
+      if (st.container) { $('nav').hidden = true; $('who').hidden = true; $('acct').hidden = true; }
       const j = st.job, key = j ? j.started + ':' + j.kind : '';
       if (j && j.done && !j.error && j.kind !== 'setup' && jobSeen !== key + ':done') {
         jobSeen = key + ':done';                               // a quick command: back to the overview, with its last line
@@ -183,8 +207,14 @@
 
   $('do-service').addEventListener('click', function () { run('service'); });
   $('do-unservice').addEventListener('click', function () { run('unservice'); });
-  $('do-update').addEventListener('click', function () { run('update'); });
-  $('upd-go').addEventListener('click', function () { run('update'); });
+  $('do-update').addEventListener('click', function () { if (st && st.os === 'darwin' && st.flavor === 'app') { call('/api/mac', { do: 'update' }).then(function (r) { say('home-msg', r.text); }).catch(function (e) { say('home-msg', e.message, true); }); } else run('update'); });
+  async function update() {
+    if (!(st && st.update && st.update.how === 'mac')) return run('update');
+    $('upd-go').disabled = true; $('upd-text').textContent = 'Downloading the new version…';
+    try { const r = await call('/api/mac', { do: 'update' }); $('upd-text').textContent = r.text; }
+    catch (e) { $('upd-text').textContent = e.message; $('upd-go').disabled = false; }
+  }
+  $('upd-go').addEventListener('click', update);
   $('do-pause').addEventListener('click', function () { run($('do-pause').dataset.act || 'pause'); });
   $('job-cancel').addEventListener('click', function () { call('/api/run', { action: 'cancel' }).then(function () { refresh(true); }); });
   $('job-close').addEventListener('click', function () { if (st && st.job) jobSeen = st.job.started + ':' + st.job.kind + ':closed'; refresh(true); });

@@ -13,7 +13,7 @@ import httpx
 
 TAG = re.compile(r"^provider-v(\d+)\.(\d+)\.(\d+)$")
 FILES = re.compile(r"^(innernet-(provider|app)-(linux|darwin)-(amd64|arm64)|innernet-(provider|app)-windows-(amd64|arm64)\.exe|"
-                   r"INNERNET-Setup-windows-x64\.exe|INNERNET-macOS-(arm64|intel)\.zip|INNERNET-linux-(amd64|arm64)\.tar\.gz|"
+                   r"INNERNET-Setup-windows-x64\.exe|INNERNET-macOS(-arm64|-intel)?\.zip|INNERNET-linux-(amd64|arm64)\.tar\.gz|"
                    r"SHA256SUMS|install\.sh|install\.ps1)$")
 
 

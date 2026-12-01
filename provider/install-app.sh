@@ -11,7 +11,7 @@ die() { printf '  x %s\n' "$*" >&2; exit 1; }
 command -v curl >/dev/null 2>&1 || die "this installer needs curl"
 if command -v sha256sum >/dev/null 2>&1; then SUM="sha256sum"; elif command -v shasum >/dev/null 2>&1; then SUM="shasum -a 256"; else die "needs sha256sum or shasum"; fi
 case "$(uname -s)" in
-  Darwin) case "$(uname -m)" in arm64) F=INNERNET-macOS-arm64.zip ;; *) F=INNERNET-macOS-intel.zip ;; esac ;;
+  Darwin) F=INNERNET-macOS.zip ;;
   Linux) case "$(uname -m)" in x86_64|amd64) F=INNERNET-linux-amd64.tar.gz ;; aarch64|arm64) F=INNERNET-linux-arm64.tar.gz ;; *) die "no app for $(uname -m)" ;; esac ;;
   *) die "this is for macOS and Linux; on Windows: irm https://innernetcorp.com/install-app.ps1 | iex" ;;
 esac

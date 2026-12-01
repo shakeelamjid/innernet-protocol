@@ -728,3 +728,10 @@ table.adm.mach td { vertical-align: middle; }
 .move { margin: 0 0 18px; border-color: var(--warn); }
 .move h2 { margin-top: 0; }
 table.adm.mach td.acts { white-space: nowrap; } table.adm.mach td.acts .btn + .btn { margin-left: 6px; }
+
+/* inside the INNERNET desktop app: one menu for everything */
+body.in-app .app-top .logo span, body.in-app #nav-home, body.in-app .app-top .nav-wide, body.in-app #nav-signup { display: none !important; }
+body.in-app .app-nav a { white-space: nowrap; }
+body.in-app .app-nav { flex-wrap: wrap; }
+body.one-group [data-view=home] > .head p, body.one-group #acct-offer { display: none; }
+#ac-machines, .grp { scroll-margin-top: 90px; }
