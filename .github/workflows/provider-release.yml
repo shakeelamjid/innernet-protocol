@@ -94,4 +94,4 @@ jobs:
           gh release create "$TAG" "$RUNNER_TEMP"/dist/* --target "$GITHUB_SHA" \
             --title "innernet-provider ${TAG#provider-v}" \
             --notes "IRM-1 draft provider: the command-line tool (innernet-provider-*) and the desktop app (INNERNET-*, innernet-app-*). Not signed by Microsoft or notarised by Apple. Verify downloads against SHA256SUMS. Installed machines update themselves." \
-            --prerelease
+            --latest
