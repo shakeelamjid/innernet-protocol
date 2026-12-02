@@ -14,7 +14,7 @@
     const me = A.me(), b = $('nav-account');
     b.textContent = me ? (me.kind === 'person' ? '@' + me.name : me.name) : 'Sign in';
     b.classList.toggle('on-acct', !!me);
-    const up = $('nav-signup'); if (up) up.hidden = true;        // the sign-in page has Create account too
+    const up = $('nav-signup'); if (up) up.hidden = !!me;
     const offer = $('acct-offer'); if (offer) offer.hidden = !!me;
     ['nav-home-in', 'nav-machines'].forEach(function (id) { const a = $(id); if (a) a.hidden = !me; });
   }
@@ -191,7 +191,7 @@
     if (b.member) return;
     const tb = $('bal-ledger'); tb.textContent = '';
     const KIND = { topup: 'Added', send: 'Paid send', renew: 'Renewal', refund: 'Paid back', adjust: 'Correction' };
-    $('tile-bal').textContent = money(b.balance) + ' USDC';
+    $('tile-bal').textContent = money(b.balance) + ' USDC'; $('side-bal-n').textContent = money(b.balance);
     if (!b.ledger.length) { const tr = el('tr'); const td = el('td', 'Nothing yet.', 'dim'); td.colSpan = 3; tr.append(td); tb.append(tr); }
     b.ledger.forEach(function (l) {
       const tr = el('tr');
@@ -460,16 +460,22 @@
     }
     return A.api('POST', '/machines/' + m.id + '/remove', control ? { control: control } : {});
   }
+  function stateCell(m) {                               // a dot: solid white while it shares and is online, a ring otherwise
+    const td = el('td'), b = el('span', null, 'sbadge'), d = el('span', null, 'sdot' + (m.state === 'listed' && m.online ? ' on' : m.state === 'setup' || m.state === 'testing' ? ' wait' : ''));
+    b.append(d, (m.state === 'setup' ? '' : (m.online ? 'online, ' : 'offline, ')) + (STATE[m.state] || m.state));
+    td.append(b); return td;
+  }
   async function machines() {
     const d = await A.api('GET', '/machines'), body = $('mach-list');
     body.replaceChildren();
     const live = d.machines.filter(function (m) { return m.state === 'listed'; }).length;
+    $('side-mach-n').textContent = d.machines.length ? String(d.machines.length) : '';
     $('tile-mach').textContent = d.machines.length ? d.machines.length + (d.machines.length === 1 ? ' machine' : ' machines') + (live ? ', ' + live + ' sharing' : '') : 'Share a computer, earn USDC';
     if (!d.machines.length) { const tr = el('tr'), td = el('td', 'None yet. Run the command below on a computer to add it.', 'dim'); td.colSpan = 5; tr.append(td); body.append(tr); return; }
     d.machines.forEach(function (m) {
       const name = m.name || m.id.slice(0, 12), tr = el('tr');
       tr.append(el('td', name + (m.region ? ' · ' + m.region : '')),
-        el('td', (m.state === 'setup' ? '' : (m.online ? 'online, ' : 'offline, ')) + (STATE[m.state] || m.state)),
+        stateCell(m),
         el('td', m.uptime_7d == null ? '–' : String(m.uptime_7d)),
         el('td', m.earned_30d + ' USDC'));
       const td = el('td'); td.className = 'acts';

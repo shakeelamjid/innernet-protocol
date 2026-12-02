@@ -415,6 +415,8 @@
     document.querySelectorAll('[data-view]').forEach(function (v) { v.hidden = v.dataset.view !== name; });
     const on = tab || name;
     ['new', 'sends', 'home', 'home-in', 'team', 'machines'].forEach(function (n) { const a = $('nav-' + n); if (a) a.classList.toggle('on', n === on); });
+    const here = location.hash.replace('#', '').split('=')[0] || (signedIn() ? 'account' : 'home');
+    document.querySelectorAll('[data-s]').forEach(function (a) { a.classList.toggle('on', a.dataset.s === here); });
     window.scrollTo(0, 0);
   }
   function only(g) {                                       // Sell and Seek show just their uses
@@ -522,7 +524,19 @@
     }
   }
   /* Signed in: pay from the balance, and show the receiver which account sent it. */
+  function shell() {                                       // signed in: the sidebar (desktop) and tab bar (phone) instead of the top menu
+    const me = A.me(), on = signedIn();
+    document.body.classList.toggle('signed', on);
+    if (!on) return;
+    $('side-name').textContent = me.kind === 'person' ? '@' + me.name : me.name;
+    $('side-kind').textContent = me.kind === 'person' ? 'Personal' : me.kind === 'company' ? 'Company' + (me.verified ? ' ✓' : '') : 'Member of ' + me.company_display;
+    $('side-av').textContent = (me.display || me.name).trim().charAt(0).toUpperCase();
+    $('side-co-h').hidden = $('side-team').hidden = me.kind === 'person';
+    $('side-people').hidden = $('side-act').hidden = me.kind !== 'company';
+    $('side-bal').hidden = me.kind === 'member';
+  }
   function acctBox() {
+    shell();
     const me = A.me(), on = signedIn();
     $('ac-box').hidden = !on;
     if (!on) return;
@@ -939,10 +953,15 @@
     return { rec: rec, lines: commentary(o, made.expires_at), film: film, free: !made.pay && !made.paid_from_balance && !o.pay };
   }
 
+  function pinCells(pin) {                                // the PIN as one box per character (the text stays for copying)
+    const box = $('pin-cells'); box.textContent = '';
+    String(pin).replace(/[\s-]/g, '').split('').forEach(function (ch) { box.append(el('span', ch)); });
+    box.classList.toggle('long', String(pin).length > 8);
+  }
   function showDone(r) {
     if ($('done-acct')) $('done-acct').hidden = signedIn();
     $('done-film').textContent = ''; if (r.film) $('done-film').append(r.film.el);
-    $('link').textContent = r.rec.shared || r.rec.link; $('pin').textContent = C.showPin(r.rec.pin);
+    $('link').textContent = r.rec.shared || r.rec.link; $('pin').textContent = C.showPin(r.rec.pin); pinCells(C.showPin(r.rec.pin));
     shareBars(r.rec.shared || r.rec.link, C.showPin(r.rec.pin), r.rec.from);
     $('many-links').hidden = !r.rec.links; $('pin-box').hidden = !!r.rec.links;
     $('links').textContent = '';
@@ -1034,7 +1053,7 @@
   async function renderSent() {
     const order = ['held', 'collected', 'sales', 'sends'];
     const list = (await St.sent()).sort(function (a, b) { return order.indexOf(groupOf(a)) - order.indexOf(groupOf(b)) || b.created_at - a.created_at; });
-    $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = list.length ? String(list.length) : ''; $('sends-n').hidden = !list.length;
+    $('sent-card').hidden = !list.length; $('sent-empty').hidden = !!list.length; $('sends-n').textContent = $('side-sends-n').textContent = list.length ? String(list.length) : ''; $('sends-n').hidden = !list.length;
     $('sent').textContent = '';
     let section = null;
     list.forEach(function (rec) {
@@ -1356,6 +1375,51 @@
       if ($('fmt-view').hidden) preview(); else { $('fmt-view').hidden = true; $('fmt-preview').textContent = 'Preview'; }
     });
     $('form').addEventListener('input', requote);
+    /* The home page's send box: what, who and your name, then Seal and send. It hands its content and choices to the
+       same form as everything else, so nothing it can do is missing from the full settings. */
+    (function homeBox() {
+      let file = null;
+      function hkind() { return document.querySelector('input[name=hc-kind]:checked').value; }
+      function who() { return document.querySelector('input[name=hc-who]:checked').value; }
+      function price() {
+        const big = file && file.size > lim.max_bytes, w = who();
+        const p = $('hc-price'); p.textContent = '';
+        const b = el('b', (big || w === 'few') && lim.paid.on ? 'Standard' : 'Free');
+        p.append(b, ' · ' + (w === 'few' ? 'each person gets their own PIN' : w === 'any' ? 'anyone with the link opens it, no PIN' : 'opens once with a PIN, then it is destroyed') +
+          (big ? ' · over ' + round(lim.max_bytes) + ' needs Standard' : '') + ' · ');
+        const more = el('a', 'All options'); more.href = '#'; more.addEventListener('click', function (e) { e.preventDefault(); go(true); }); p.append(more);
+      }
+      function setFile(f) {
+        file = f || null;
+        $('hc-drop-t').textContent = file ? file.name : 'Drop a file, or choose one';
+        $('hc-drop-s').textContent = file ? St.size(file.size) + (file.size > lim.max_bytes ? ' · over the free ' + round(lim.max_bytes) : ' · free') : 'Up to ' + round(lim.max_bytes) + ' free · larger on Standard';
+        $('hc-drop').classList.toggle('has', !!file); price();
+      }
+      document.querySelectorAll('input[name=hc-kind]').forEach(function (r) { r.addEventListener('change', function () { const n = hkind() === 'note'; $('hc-drop').hidden = n; $('hc-text').hidden = !n; price(); }); });
+      document.querySelectorAll('input[name=hc-who]').forEach(function (r) { r.addEventListener('change', price); });
+      $('hc-file').addEventListener('change', function () { setFile($('hc-file').files[0]); });
+      ['dragenter', 'dragover'].forEach(function (n) { $('hc-drop').addEventListener(n, function (e) { e.preventDefault(); $('hc-drop').classList.add('over'); }); });
+      ['dragleave', 'drop'].forEach(function (n) { $('hc-drop').addEventListener(n, function (e) { e.preventDefault(); $('hc-drop').classList.remove('over'); }); });
+      $('hc-drop').addEventListener('drop', function (e) { if (e.dataTransfer.files[0]) setFile(e.dataTransfer.files[0]); });
+      async function go(all) {
+        const k = hkind(), text = $('hc-text').value.trim(), from = $('hc-from').value.trim();
+        if (!all) {
+          if (k === 'file' && !file) return say('hc-msg', 'Choose the file to send first.', true);
+          if (k === 'note' && !text) return say('hc-msg', 'Write the note first.', true);
+          if (!from) { say('hc-msg', 'Add your name: the receiver sees it before opening.', true); return $('hc-from').focus(); }
+        }
+        say('hc-msg', '');
+        const w = who(), big = file && file.size > lim.max_bytes;
+        const opts = all ? null : w === 'any' ? { open: true } : (w === 'few' || big) ? {} : null;
+        await applyHandoff({ kind: k, text: text, file: k === 'file' ? file : null, from: from, opts: opts });
+        if (w === 'few' && !all) {                         // several people: the lock step, with a PIN each
+          const r = document.querySelector('input[name=lock][value=named]'); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true }));
+          if (wizard.go) wizard.go(1);
+        } else if (all && wizard.go) wizard.go(0);
+      }
+      $('hc').addEventListener('submit', function (e) { e.preventDefault(); go(false); });
+      price();
+    })();
     const moreUses = el('details', null, 'more-uses'); moreUses.id = 'more-uses';
     const moreSum = el('summary'); moreUses.append(moreSum);
     let moreN = 0;
@@ -1368,12 +1432,7 @@
     });
     moreSum.textContent = 'More ways to use it (' + moreN + ')';
     $('recipes').append(moreUses);
-    function quickKind(k) {                                       // the hero buttons: a free one-time send, as a file or a note
-      choose('burn');
-      setTimeout(function () { const s = Array.prototype.find.call(document.querySelectorAll('#q-fields .seg span'), function (x) { return x.textContent === (k === 'note' ? 'A note' : 'A file'); }); if (s) s.click(); }, 0);
-    }
-    $('hero-file').addEventListener('click', function () { quickKind('file'); });
-    $('hero-note').addEventListener('click', function () { quickKind('note'); });
+
     $('exp').addEventListener('click', async function () { St.download('innernet-send-backup.json', new Blob([JSON.stringify({ type: 'innernet-send-backup/1', sent: await St.sent() })], { type: 'application/json' })); });
     $('imp').addEventListener('change', async function () {
       try {
@@ -1436,66 +1495,68 @@
         .catch(function (e) { $('work').hidden = true; const t = (e.paused ? 'Paused. ' : 'Not sent: ') + e.message; if (e.paused) checkPending(); if (quickOn) { $('quick').hidden = false; say('q-msg', t, true); } else { $('form').hidden = false; say('msg', t, true); } })
         .finally(function () { busy = false; $('go').disabled = false; renderSent(); tally(); });
     });
+    /* Content and choices handed over (the home page's send box, or the site's), filled into the form. */
+    async function applyHandoff(h) {
+      choose(null);
+      if (h.kind === 'note') {
+        const r = document.querySelector('input[name=kind][value=note]'); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true }));
+        $('text').value = h.text || ''; $('text').dispatchEvent(new Event('input'));
+      } else if (h.file) pick(h.file);
+      $('from').value = h.from || '';
+      const c = content(), o = h.opts;
+      if (o && o.mode === 'seek' && QUICK[o.use]) {                      // asking others for something: that use's own form, filled in
+        const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
+        choose(o.use);
+        const r = document.querySelector('input[name=q-kind][value=' + (keep.kind === 'note' ? 'note' : 'file') + ']');
+        if (r) { r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); }
+        if (keep.file) pick(keep.file);
+        if ($('q-text')) { $('q-text').value = keep.text || ''; $('text').value = keep.text || ''; }
+        $('q-from').value = keep.from || '';
+        Object.keys(o.fields || {}).forEach(function (k) { if ($('q-' + k)) $('q-' + k).value = o.fields[k]; });
+        quickLive();
+      } else if (o && o.mode === 'sell' && lim.paid.on) {                      // selling: the sale form, with the price and wallet filled in
+        const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
+        choose('sell', true);
+        if (keep.file) pick(keep.file);
+        $('from').value = keep.from || '';
+        $('o-pay-mode').value = ['each', 'period', 'crowd'].indexOf(o.sale) >= 0 ? o.sale : 'each';
+        $('o-pay-price').value = o.price; $('o-pay-to').value = o.to; $('o-pay-buyers').value = o.buyers;
+        if (o.sale === 'crowd') $('o-pay-target').value = o.target;
+        if (o.sale === 'period') { $('o-pay-period').value = 30; $('o-versions').checked = true; }
+        $('o-pay-mode').dispatchEvent(new Event('change', { bubbles: true }));
+        tidy();
+        if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
+        requote();
+      } else if (o && lim.paid.on) {                                     // chose more than the free send: set those rules, show the price
+        if (o.receipt) $('o-receipt').checked = true;
+        const who = Array.isArray(o.who) ? o.who : o.who ? [o.who] : [];
+        if (who.length) { document.querySelector('input[name=lock][value=named]').checked = true; $('o-rnames').value = who.join('\n'); }
+        const keepDays = o.keep || (o.keep30 ? 30 : 0);
+        if (keepDays && keepDays !== 7) { const t = document.querySelector('input[name=term][value="' + keepDays + '"]'); if (t) t.checked = true; else pickTerm(keepDays); }
+        if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
+        if (o.until) { $('o-win-b').checked = true; $('o-until').value = o.until; }
+        if (o.checkin) { $('o-checkin').checked = true; $('o-every').value = o.checkin; }
+        if (o.slot) { $('o-slot').checked = true; $('o-slot-a').value = o.slot.from; $('o-slot-b').value = o.slot.to; }
+        if (o.device === 'any') { $('o-forward').checked = true; } 
+        if (o.screen) $('o-viewonly').checked = true;
+        if (o.timer) { $('o-timer').checked = true; $('o-timer-min').value = o.timer; }
+        if (Array.isArray(o.keys) && o.keys.length >= 2) {                   // a group: a key each, opened only together
+          document.querySelector('input[name=lock][value=keys]').checked = true;
+          $('o-names').value = o.keys.join('\n'); $('o-all').checked = !o.need; if (o.need) $('o-need').value = o.need;
+        }
+        if (o.open && !who.length) { document.querySelector('input[name=lock][value=open]').checked = true; $('o-open-ok').checked = !!o.openOk; }
+        if (o.opens > 1 && !who.length) { $('o-many').checked = true; $('o-any').checked = false; $('o-opens').value = o.opens; }
+        tidy();
+        if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
+        if (o.free) { await quoteNow(); if (!quoted.micro && !quoted.error) $('form').requestSubmit(); }
+        else requote();
+      } else if (c && c.size && c.size <= lim.max_bytes && $('from').value.trim()) $('wz-free').click();   // free size: seal and send at once
+    }
     pick(null);
     if (new URLSearchParams(location.search).get('from') === 'home') {      // content handed over by the home page's send box
       history.replaceState(null, '', location.pathname + '#new');
       const h = await handoff().catch(function () { return null; });
-      if (h) {
-        choose(null);
-        if (h.kind === 'note') {
-          const r = document.querySelector('input[name=kind][value=note]'); r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true }));
-          $('text').value = h.text || ''; $('text').dispatchEvent(new Event('input'));
-        } else if (h.file) pick(h.file);
-        $('from').value = h.from || '';
-        const c = content(), o = h.opts;
-        if (o && o.mode === 'seek' && QUICK[o.use]) {                      // asking others for something: that use's own form, filled in
-          const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
-          choose(o.use);
-          const r = document.querySelector('input[name=q-kind][value=' + (keep.kind === 'note' ? 'note' : 'file') + ']');
-          if (r) { r.checked = true; r.dispatchEvent(new Event('change', { bubbles: true })); }
-          if (keep.file) pick(keep.file);
-          if ($('q-text')) { $('q-text').value = keep.text || ''; $('text').value = keep.text || ''; }
-          $('q-from').value = keep.from || '';
-          Object.keys(o.fields || {}).forEach(function (k) { if ($('q-' + k)) $('q-' + k).value = o.fields[k]; });
-          quickLive();
-        } else if (o && o.mode === 'sell' && lim.paid.on) {                      // selling: the sale form, with the price and wallet filled in
-          const keep = { kind: h.kind, text: h.text, file: h.file, from: h.from };
-          choose('sell', true);
-          if (keep.file) pick(keep.file);
-          $('from').value = keep.from || '';
-          $('o-pay-mode').value = ['each', 'period', 'crowd'].indexOf(o.sale) >= 0 ? o.sale : 'each';
-          $('o-pay-price').value = o.price; $('o-pay-to').value = o.to; $('o-pay-buyers').value = o.buyers;
-          if (o.sale === 'crowd') $('o-pay-target').value = o.target;
-          if (o.sale === 'period') { $('o-pay-period').value = 30; $('o-versions').checked = true; }
-          $('o-pay-mode').dispatchEvent(new Event('change', { bubbles: true }));
-          tidy();
-          if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
-          requote();
-        } else if (o && lim.paid.on) {                                     // chose more than the free send: set those rules, show the price
-          if (o.receipt) $('o-receipt').checked = true;
-          const who = Array.isArray(o.who) ? o.who : o.who ? [o.who] : [];
-          if (who.length) { document.querySelector('input[name=lock][value=named]').checked = true; $('o-rnames').value = who.join('\n'); }
-          const keepDays = o.keep || (o.keep30 ? 30 : 0);
-          if (keepDays && keepDays !== 7) { const t = document.querySelector('input[name=term][value="' + keepDays + '"]'); if (t) t.checked = true; else pickTerm(keepDays); }
-          if (o.after) { $('o-win-a').checked = true; $('o-after').value = o.after; }
-          if (o.until) { $('o-win-b').checked = true; $('o-until').value = o.until; }
-          if (o.checkin) { $('o-checkin').checked = true; $('o-every').value = o.checkin; }
-          if (o.slot) { $('o-slot').checked = true; $('o-slot-a').value = o.slot.from; $('o-slot-b').value = o.slot.to; }
-          if (o.device === 'any') { $('o-forward').checked = true; } 
-          if (o.screen) $('o-viewonly').checked = true;
-          if (o.timer) { $('o-timer').checked = true; $('o-timer-min').value = o.timer; }
-          if (Array.isArray(o.keys) && o.keys.length >= 2) {                   // a group: a key each, opened only together
-            document.querySelector('input[name=lock][value=keys]').checked = true;
-            $('o-names').value = o.keys.join('\n'); $('o-all').checked = !o.need; if (o.need) $('o-need').value = o.need;
-          }
-          if (o.open && !who.length) { document.querySelector('input[name=lock][value=open]').checked = true; $('o-open-ok').checked = !!o.openOk; }
-          if (o.opens > 1 && !who.length) { $('o-many').checked = true; $('o-any').checked = false; $('o-opens').value = o.opens; }
-          tidy();
-          if (wizard.go) wizard.go(document.querySelectorAll('.wz').length - 1);
-          if (o.free) { await quoteNow(); if (!quoted.micro && !quoted.error) $('form').requestSubmit(); }
-          else requote();
-        } else if (c && c.size && c.size <= lim.max_bytes && $('from').value.trim()) $('wz-free').click();   // free size: seal and send at once
-      }
+      if (h) await applyHandoff(h);
     }
     const mk = new URLSearchParams(location.search).get('m');
     if (mk && /^[0-9a-f]{32}$/.test(mk) && location.hash.length > 20) {

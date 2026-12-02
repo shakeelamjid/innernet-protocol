@@ -1,5 +1,13 @@
 # Changelog
 
+## Send app v0.10 — new look
+
+- The app is restyled in the Vercel / Dokploy / Resend family: black, thin borders, Geist, outline buttons, grey-only status.
+- The UI follows the logo: square corners, one light even weight for headings, no gradients, "Send" set at the logo's cap height.
+- Home page has a send box: file or note, who opens it, your name, then Seal and send. All options open the full wizard.
+- Signed-in accounts get a sidebar on desktop and a tab bar on phones. PIN shown as cells on the done screen.
+- Nothing removed: every option, use and account section is still there.
+
 ## Unreleased: IRM-1 resource market, draft M1a (after v1.0.0)
 
 ### INNERNET Send: the first application on the protocol (SEND-1, draft)
