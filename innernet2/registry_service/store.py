@@ -91,6 +91,12 @@ class Store:
         owners.migrate(self)
 
     @contextmanager
+    def locked(self):
+        """Serialize short filesystem/metadata operations with this store's existing lock."""
+        with self._lock:
+            yield
+
+    @contextmanager
     def tx(self):
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")

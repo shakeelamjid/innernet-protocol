@@ -25,8 +25,8 @@ last digits, so the payment is found on the chain by its amount alone; the servi
 A file can be extended (paid the same way) before its end; otherwise it is destroyed at its end.
 INNERNET_SEND_ALL_RULES=1 allows every rule without payment (tests).
 
-Today the keeper and the storage are this registry. The same rules move to several independent keeper
-machines, and the sealed pieces to storage providers, without changing the client.
+The keeper is this registry. Sealed bytes are kept locally by default, or optionally spread across
+STO-1 providers using the shared IRM Provider client (ST81 first in auto mode, HTTP fallback).
 """
 from __future__ import annotations
 
@@ -421,6 +421,7 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
 
     acc = None                                              # accounts, set at the end of registration
     acc_tick = {"at": 0}
+    renewal_sweep_lock = threading.Lock()
 
     def bump(k: str, n: int = 1) -> None:
         store.x("INSERT INTO send_totals(k, n) VALUES (?,?) ON CONFLICT(k) DO UPDATE SET n=n+excluded.n", (k, n))
@@ -834,72 +835,91 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         return x
 
 
-    def kill(fid: str, reason: str, now: int | None = None) -> None:
-        """End a file for good: the keeper share and the sealed bytes are deleted."""
-        was = store.one("SELECT state FROM send_files WHERE id=?", (fid,))
-        if was is None or was["state"] == "dead":
-            return
-        store.x("UPDATE send_files SET state='dead', reason=?, keeper_share=NULL, upload_hash=NULL, ext_price=0 WHERE id=?",
-                (reason, fid))
-        store.x("DELETE FROM send_tokens WHERE file=?", (fid,))
-        store.x("DELETE FROM send_room WHERE file=?", (fid,))
-        store.x("DELETE FROM send_room_seen WHERE file=?", (fid,))
+    def erase_sealed_bytes(fid: str) -> None:
         drop_bytes(fid)
-        for name in os.listdir(root):                      # decoy, contributions, a version being uploaded
+        for name in os.listdir(root):                          # decoy, contributions, a version being uploaded
             if name.startswith(fid + "."):
                 try:
                     os.remove(os.path.join(root, name))
                 except FileNotFoundError:
                     pass
-        store.x("DELETE FROM send_names WHERE file=?", (fid,))
-        store.x("DELETE FROM send_claims WHERE file=?", (fid,))
-        for sh in store.q("SELECT provider FROM send_shards WHERE file=?", (fid,)):
-            store.x("INSERT OR IGNORE INTO send_trash(provider, lease, since) VALUES (?,?,?)", (sh["provider"], fid, now or int(time.time())))
-        store.x("DELETE FROM send_shards WHERE file=?", (fid,))
-        store.x("DELETE FROM send_quotes WHERE file=?", (fid,))
-        event(fid, "ended: " + reason, now)
-        if was["state"] in ("live", "spent"):
-            bump("destroyed")
+
+    def kill(fid: str, reason: str, now: int | None = None, *, expected_state: str | None = None, expected: dict | None = None, erase: bool = True) -> None:
+        """End a file for good: the keeper share and the sealed bytes are deleted."""
+        with store.locked():
+            was = store.one("SELECT * FROM send_files WHERE id=?", (fid,))
+            if (was is None or was["state"] == "dead" or (expected_state is not None and was["state"] != expected_state)
+                    or (expected is not None and any(was[k] != v for k, v in expected.items()))):
+                return
+            store.x("UPDATE send_files SET state='dead', reason=?, keeper_share=NULL, upload_hash=NULL, ext_price=0 WHERE id=?",
+                    (reason, fid))
+            store.x("DELETE FROM send_tokens WHERE file=?", (fid,))
+            store.x("DELETE FROM send_room WHERE file=?", (fid,))
+            store.x("DELETE FROM send_room_seen WHERE file=?", (fid,))
+            if erase:
+                erase_sealed_bytes(fid)
+            store.x("DELETE FROM send_names WHERE file=?", (fid,))
+            store.x("DELETE FROM send_claims WHERE file=?", (fid,))
+            for sh in store.q("SELECT provider FROM send_shards WHERE file=?", (fid,)):
+                store.x("INSERT OR IGNORE INTO send_trash(provider, lease, since) VALUES (?,?,?)", (sh["provider"], fid, now or int(time.time())))
+            store.x("DELETE FROM send_shards WHERE file=?", (fid,))
+            store.x("DELETE FROM send_quotes WHERE file=?", (fid,))
+            event(fid, "ended: " + reason, now)
+            if was["state"] in ("live", "spent"):
+                bump("destroyed")
+
+    def record_unapplied(fid: str, want: int, found, now: int) -> None:
+        if store.x("INSERT OR IGNORE INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)",
+                   (found[0], fid, want, found[1], now, "unapplied")):
+            event(fid, "payment received but not applied; requires reconciliation", now)
 
     def settle(fid: str, want: int, found, now: int) -> bool:
         """Record the payment of a new send and let its upload begin. False if another request did it first."""
-        try:
-            store.x("INSERT INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)", (found[0], fid, want, found[1], now, "send"))
-        except Exception:  # noqa: BLE001
-            return False
-        bump("paid")
-        bump("paid_micro", want)
-        store.x("UPDATE send_files SET state='uploading', paid_at=? WHERE id=?", (now, fid))
-        event(fid, "paid " + usdc(want) + " USDC", now)
-        return True
+        with store.tx():
+            current = store.one("SELECT state, price FROM send_files WHERE id=?", (fid,))
+            if current is None or current["state"] != "unpaid" or current["price"] != want:
+                record_unapplied(fid, want, found, now)
+                return False
+            if not store.x("INSERT OR IGNORE INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)",
+                           (found[0], fid, want, found[1], now, "send")):
+                return False
+            bump("paid")
+            bump("paid_micro", want)
+            store.x("UPDATE send_files SET state='uploading', paid_at=? WHERE id=?", (now, fid))
+            event(fid, "paid " + usdc(want) + " USDC", now)
+            return True
 
     def sweep(now: int | None = None) -> None:
         now = int(now or time.time())
         for r in store.q("SELECT id FROM send_files WHERE state='live' AND checkin_every>0 AND checkin_due<=?", (now - RELEASE_DELAY,)):
-            store.x("UPDATE send_files SET checkin_every=0 WHERE id=?", (r["id"],))
-            event(r["id"], "released: the sender did not check in", now)
-            alarm(r["id"], "released: the sender did not check in", now)
-        for r in store.q("SELECT id FROM send_files WHERE state='live' AND open_until>0 AND open_until<=?", (now,)):
-            kill(r["id"], "its opening window closed", now)
-        if acc:
-            for r in store.q("SELECT * FROM send_files WHERE state='live' AND auto_renew=1 AND account IS NOT NULL AND paid_at>0 AND expires_at<? AND expires_at>?",
-                             (now + DAY, now - GRACE)):
-                r = dict(r)
-                owner_acct = acc.acct_row(r["account"])
-                cost = keep_price(30, r["size"] - r["parts"] * TAG)
-                try:
-                    if owner_acct is None or owner_acct["status"] != "active":
-                        raise HTTPException(402, "the account is closed")
-                    acc.charge(owner_acct, cost, "renew", r["id"])
-                except HTTPException as e:
-                    if not r["renew_note"]:
-                        store.x("UPDATE send_files SET renew_note=1 WHERE id=?", (r["id"],))
-                        event(r["id"], "automatic renewal could not be paid: " + str(e.detail), now)
-                    continue
-                renew(r, 30, cost, "automatically from the balance")
-            if now - acc_tick["at"] > 60:
-                acc_tick["at"] = now
-                threading.Thread(target=acc.sweep, daemon=True).start()
+            if store.x("UPDATE send_files SET checkin_every=0 WHERE id=? AND state='live' AND checkin_every>0 AND checkin_due<=?",
+                       (r["id"], now - RELEASE_DELAY)):
+                event(r["id"], "released: the sender did not check in", now)
+                alarm(r["id"], "released: the sender did not check in", now)
+        for r in store.q("SELECT id, open_until FROM send_files WHERE state='live' AND open_until>0 AND open_until<=?", (now,)):
+            kill(r["id"], "its opening window closed", now, expected_state="live", expected={"open_until": r["open_until"]})
+        if acc and renewal_sweep_lock.acquire(blocking=False):
+            try:
+                for r in store.q("SELECT * FROM send_files WHERE state='live' AND auto_renew=1 AND account IS NOT NULL AND paid_at>0 AND expires_at<? AND expires_at>?",
+                                 (now + DAY, now - GRACE)):
+                    r = dict(r)
+                    owner_acct = acc.acct_row(r["account"])
+                    cost = keep_price(30, r["size"] - r["parts"] * TAG)
+                    try:
+                        if owner_acct is None or owner_acct["status"] != "active":
+                            raise HTTPException(402, "the account is closed")
+                        acc.charge(owner_acct, cost, "renew", r["id"])
+                    except HTTPException as e:
+                        if not r["renew_note"]:
+                            store.x("UPDATE send_files SET renew_note=1 WHERE id=?", (r["id"],))
+                            event(r["id"], "automatic renewal could not be paid: " + str(e.detail), now)
+                        continue
+                    renew(r, 30, cost, "automatically from the balance")
+                if now - acc_tick["at"] > 60:
+                    acc_tick["at"] = now
+                    threading.Thread(target=acc.sweep, daemon=True).start()
+            finally:
+                renewal_sweep_lock.release()
         for r in store.q("SELECT id, state, expires_at, die_at, half_life, created_at, price, pay_by, paid_at FROM send_files WHERE state!='dead'"):
             if r["state"] == "unpaid":
                 if now > r["pay_by"] + PAY_GRACE:
@@ -911,18 +931,19 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                             continue
                     if found and settle(r["id"], r["price"], found, now):
                         continue
-                    kill(r["id"], "not paid", now)
+                    kill(r["id"], "not paid", now, expected_state="unpaid")
             elif r["state"] == "uploading":
                 if now - max(r["created_at"], r["paid_at"]) > (PAID_UPLOAD if r["price"] else UPLOAD_WINDOW):
-                    kill(r["id"], "upload not finished", now)
+                    kill(r["id"], "upload not finished", now, expected_state="uploading")
             elif r["state"] == "live" and now >= r["expires_at"] + (GRACE if r["paid_at"] else 0):
-                kill(r["id"], "its time ended and it was not renewed" if r["paid_at"] else "expired", now)
+                kill(r["id"], "its time ended and it was not renewed" if r["paid_at"] else "expired", now,
+                     expected_state="live", expected={"expires_at": r["expires_at"]})
             elif r["state"] == "live" and r["half_life"] and now >= r["die_at"]:
-                kill(r["id"], "faded", now)
+                kill(r["id"], "faded", now, expected_state="live", expected={"die_at": r["die_at"]})
             elif r["state"] == "spent":
                 left = store.one("SELECT MAX(expires_at) AS t FROM send_tokens WHERE file=?", (r["id"],))["t"] or 0
                 if now >= left or now >= r["expires_at"]:
-                    kill(r["id"], "opened", now)
+                    kill(r["id"], "opened", now, expected_state="spent")
         store.x("DELETE FROM send_tokens WHERE expires_at<?", (now,))
         today = time.strftime("%Y%m%d", time.gmtime(now))
         store.x("DELETE FROM send_free WHERE k NOT LIKE ? AND k != ?", (f"ip:{today}:%", f"all:{today}"))
@@ -1310,39 +1331,47 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     @app.put(api + "/files/{fid}/parts/{n}")
     async def put_part(fid: str, n: int, request: Request):
         guard(request)
-        r = row(fid)
-        if r["state"] == "unpaid":
-            raise HTTPException(402, "this send is paid for before it is uploaded")
-        if r["state"] != "uploading" or not r["upload_hash"]:
-            raise HTTPException(409, "this file is not being uploaded")
-        if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["upload_hash"]):
-            raise HTTPException(403, "wrong upload token")
-        if n < r["got"]:                                    # already stored: a resumed upload sending it again
+        def validate():
+            r = row(fid)
+            if r["state"] == "unpaid":
+                raise HTTPException(402, "this send is paid for before it is uploaded")
+            if r["state"] != "uploading" or not r["upload_hash"]:
+                raise HTTPException(409, "this file is not being uploaded")
+            if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["upload_hash"]):
+                raise HTTPException(403, "wrong upload token")
+            if n > r["got"]:
+                raise HTTPException(409, f"part {r['got']} is next")
+            want = PART + TAG if n < r["parts"] - 1 else r["size"] - (r["parts"] - 1) * (PART + TAG)
+            return r, want
+
+        r, want = validate()
+        if n < r["got"]:
             return {"got": r["got"], "live": False}
-        if n != r["got"]:
-            raise HTTPException(409, f"part {r['got']} is next")
-        want = PART + TAG if n < r["parts"] - 1 else r["size"] - (r["parts"] - 1) * (PART + TAG)
         data = await request.body()
-        if len(data) != want:
-            raise HTTPException(422, f"part {n} must be {want} bytes")
-        with open(path(fid), "r+b" if os.path.exists(path(fid)) else "wb") as f:
-            f.seek(n * (PART + TAG))                        # after a write cut short, the next try overwrites what was left
-            f.write(data)
-            f.truncate()
-        got = n + 1
-        done = got == r["parts"]
-        store.x("UPDATE send_files SET got=?, state=?, upload_hash=? WHERE id=?",
-                (got, "live" if done else "uploading", None if done else r["upload_hash"], fid))
-        if done:
-            h = hashlib.sha256()
-            with open(path(fid), "rb") as f:
-                for block in iter(lambda: f.read(1 << 20), b""):
-                    h.update(block)
-            store.x("UPDATE send_files SET seal_hash=? WHERE id=?", (h.hexdigest(), fid))
-            event(fid, "sent")
-            bump("sent")
-            bump("bytes", r["size"])
-        return {"got": got, "live": done}
+        with store.locked():
+            r, want = validate()
+            if n < r["got"]:
+                return {"got": r["got"], "live": False}
+            if len(data) != want:
+                raise HTTPException(422, f"part {n} must be {want} bytes")
+            with open(path(fid), "r+b" if os.path.exists(path(fid)) else "wb") as f:
+                f.seek(n * (PART + TAG))                        # after a write cut short, the next try overwrites what was left
+                f.write(data)
+                f.truncate()
+            got = n + 1
+            done = got == r["parts"]
+            store.x("UPDATE send_files SET got=?, state=?, upload_hash=? WHERE id=?",
+                    (got, "live" if done else "uploading", None if done else r["upload_hash"], fid))
+            if done:
+                h = hashlib.sha256()
+                with open(path(fid), "rb") as f:
+                    for block in iter(lambda: f.read(1 << 20), b""):
+                        h.update(block)
+                store.x("UPDATE send_files SET seal_hash=? WHERE id=?", (h.hexdigest(), fid))
+                event(fid, "sent")
+                bump("sent")
+                bump("bytes", r["size"])
+            return {"got": got, "live": done}
 
     def is_owner(r: dict, action: str, d: dict) -> bool:
         """The sender: by the sender key, or by the device the send was made on."""
@@ -1400,20 +1429,34 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         found = find_payment(want, tx or None)
         if found is None:
             return {"paid": False, "state": r["state"]}
-        try:
-            store.x("INSERT INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)", (found[0], fid, want, found[1], now, what))
-        except Exception:  # noqa: BLE001  (another request recorded it first)
-            return {"paid": False, "state": r["state"]}
-        bump("paid")
-        bump("paid_micro", want)
-        if what == "send":
-            store.x("UPDATE send_files SET state='uploading', paid_at=? WHERE id=?", (now, fid))
-            event(fid, "paid " + usdc(want) + " USDC", now)
-            return {"paid": True, "state": "uploading", "tx": found[0], "expires_at": r["expires_at"]}
-        end = r["expires_at"] + r["ext_keep"]
-        store.x("UPDATE send_files SET expires_at=?, die_at=die_at+?, ext_price=0, ext_keep=0 WHERE id=?", (end, r["ext_keep"], fid))
-        event(fid, f"extended {r['ext_keep'] // DAY} days, paid {usdc(want)} USDC", now)
-        return {"paid": True, "state": "live", "tx": found[0], "expires_at": end}
+        with store.tx():
+            current = row(fid)
+            if current["state"] == "dead":
+                record_unapplied(fid, want, found, now)
+                return JSONResponse({"detail": "this send has ended" + (f" ({current['reason']})" if current["reason"] else "")}, status_code=410)
+            if what == "send":
+                if current["state"] != "unpaid":
+                    record_unapplied(fid, want, found, now)
+                    return {"paid": True, "state": current["state"], "expires_at": current["expires_at"]}
+                if current["price"] != want:
+                    record_unapplied(fid, want, found, now)
+                    return {"paid": False, "state": current["state"]}
+            if what == "extend" and (current["state"] != "live" or current["ext_price"] != want or current["ext_keep"] != r["ext_keep"]):
+                record_unapplied(fid, want, found, now)
+                return {"paid": False, "state": current["state"]}
+            if not store.x("INSERT OR IGNORE INTO send_payments(tx, file, amount, payer, ts, what) VALUES (?,?,?,?,?,?)",
+                           (found[0], fid, want, found[1], now, what)):
+                return {"paid": False, "state": current["state"]}
+            bump("paid")
+            bump("paid_micro", want)
+            if what == "send":
+                store.x("UPDATE send_files SET state='uploading', paid_at=? WHERE id=?", (now, fid))
+                event(fid, "paid " + usdc(want) + " USDC", now)
+                return {"paid": True, "state": "uploading", "tx": found[0], "expires_at": current["expires_at"]}
+            end = current["expires_at"] + current["ext_keep"]
+            store.x("UPDATE send_files SET expires_at=?, die_at=die_at+?, ext_price=0, ext_keep=0 WHERE id=?", (end, current["ext_keep"], fid))
+            event(fid, f"extended {current['ext_keep'] // DAY} days, paid {usdc(want)} USDC", now)
+            return {"paid": True, "state": "live", "tx": found[0], "expires_at": end}
 
     def renew(r: dict, days: int, paid: int, how: str) -> int:
         """Add days to a live send, paid already (from a balance). Returns its new end."""
@@ -1465,8 +1508,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         """A device asks the sender to be the one that may open this. Both sides see the same short code,
         so the sender can check by phone or in person that the request is from the right person."""
         guard(request)
-        r = row(fid)
         d = await body(request)
+        r = row(fid)
         check_auth(r, d)
         if not extras(r).get("device"):
             raise HTTPException(404, "this send does not ask for an approved device")
@@ -1622,7 +1665,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         if r["state"] != "live" or r["checkin_every"] <= 0:
             raise HTTPException(409, "this send is not being held (it was released, opened or ended)")
         due = int(time.time()) + r["checkin_every"]
-        store.x("UPDATE send_files SET checkin_due=? WHERE id=?", (due, fid))
+        if not store.x("UPDATE send_files SET checkin_due=? WHERE id=? AND state='live' AND checkin_every>0", (due, fid)):
+            raise HTTPException(409, "this send is not being held (it was released, opened or ended)")
         event(fid, "checked in")
         return {"checkin_due": due}
 
@@ -1640,9 +1684,9 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     @app.post(api + "/files/{fid}/info")
     async def info(fid: str, request: Request):
         guard(request)
+        d0 = await body(request)
         sweep()
         r = row(fid)
-        d0 = await body(request)
         check_auth(r, d0)
         if r["state"] in ("dead", "uploading", "unpaid"):
             box = ad() if not r["price"] and not r["pay"] else None
@@ -1669,125 +1713,143 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     async def open_file(fid: str, request: Request):
         """Release the keeper share once more, if the rules still allow it."""
         guard(request)
-        sweep()
-        r = row(fid)
         d = await body(request)
-        check_auth(r, d)
-        if r["state"] != "live" or not r["keeper_share"]:
-            raise HTTPException(410, "this file can no longer be opened" + (f" ({r['reason']})" if r["reason"] else ""))
-        limiter.check("send-open", client_ip(request), 60, 3600)
-        now = int(time.time())
-        if now >= r["expires_at"]:
-            raise HTTPException(403, "this is locked: its time ended. The sender can still renew it for a few days; after that it is destroyed")
-        if r["open_after"] and now < r["open_after"] and not r["collect"]:   # with contributions, that time is when they open
-            raise HTTPException(403, "this cannot be opened yet; the sender set a later opening time")
-        if r["checkin_every"] > 0:
-            raise HTTPException(403, "this is held while the sender keeps checking in")
-        sl = extras(r).get("slot")
-        if sl and not in_slot(sl, now):
-            raise HTTPException(403, f"this opens only between {sl['from']} and {sl['to']} (UTC{'+' if sl['tz'] >= 0 else '-'}{abs(sl['tz']) // 60}:{abs(sl['tz']) % 60:02d}) each day")
-        if r["paused"]:
-            raise HTTPException(403, "the sender has paused this; it cannot be opened until they resume it")
-        device = b64u(unb64u(d.get("device_pub"), 65))
-        if not verify(device, "open", fid, d.get("ts"), d.get("sig")):
-            raise HTTPException(403, "this device could not prove its key")
-        if r["approve_need"]:
-            have = store.one("SELECT COUNT(*) AS n FROM send_approvals WHERE file=? AND approved_at>0", (fid,))["n"]
-            if have < r["approve_need"]:
-                raise HTTPException(403, f"waiting for approval: {have} of {r['approve_need']} have approved the release")
-        if extras(r).get("device"):
-            cl = store.one("SELECT approved, code FROM send_claims WHERE file=? AND device=?", (fid, device))
-            if cl is None or cl["approved"] != 1:
-                raise HTTPException(403, "the sender must approve this device first" + (f" (your code is {cl['code']})" if cl else ""))
-        if r["pay"] and not paid_ok(r, device, now):
-            raise HTTPException(402, "this opens after payment")
-        recs = [dict(x) for x in store.q("SELECT * FROM send_recipients WHERE file=? ORDER BY idx", (fid,))]
-        if not recs and not r["forward"] and r["bound_pub"] and not hmac.compare_digest(device, r["bound_pub"]):
-            raise HTTPException(403, "this file was already opened on another device and cannot be passed on")
-        proof = str(d.get("pin_proof", ""))
-        good = bool(HEX64.match(proof))
-        decoy = good and bool(r["duress_tag"]) and hmac.compare_digest(proof, r["duress_tag"])
-        who = next((x for x in recs if good and hmac.compare_digest(proof, x["pin_tag"])), None)
-        if not decoy and who is None and not (good and not recs and hmac.compare_digest(proof, r["pin_tag"])):
-            fails = r["pin_fails"] + 1
-            store.x("UPDATE send_files SET pin_fails=? WHERE id=?", (fails, fid))
-            if fails >= tries_of(r):
-                kill(fid, "too many wrong PINs")
-                raise HTTPException(410, "too many wrong PINs: the file has been destroyed")
-            left = tries_of(r) - fails
-            raise HTTPException(403, f"wrong PIN ({left} {'try' if left == 1 else 'tries'} left)")
-        token = secrets.token_bytes(32)
-        opens = r["opens"] + 1
-        last = bool(r["max_opens"]) and opens >= r["max_opens"]
-        if decoy:                                          # looks like an opening; releases the decoy and tells the sender
-            store.x("INSERT INTO send_tokens(token_hash, file, expires_at, kind) VALUES (?,?,?,'decoy')",
+        sweep()
+        with store.locked():
+            result, erase, notice, at = release_open(fid, request, d)
+            if erase:
+                erase_sealed_bytes(fid)
+        if notice:
+            alarm(fid, notice, at)
+        return result
+
+    def release_open(fid: str, request: Request, d: dict):
+        with store.tx():
+            r = row(fid)
+            check_auth(r, d)
+            if r["state"] != "live" or not r["keeper_share"]:
+                raise HTTPException(410, "this file can no longer be opened" + (f" ({r['reason']})" if r["reason"] else ""))
+            limiter.check("send-open", client_ip(request), 60, 3600)
+            now = int(time.time())
+            if now >= r["expires_at"]:
+                raise HTTPException(403, "this is locked: its time ended. The sender can still renew it for a few days; after that it is destroyed")
+            if r["open_after"] and now < r["open_after"] and not r["collect"]:   # with contributions, that time is when they open
+                raise HTTPException(403, "this cannot be opened yet; the sender set a later opening time")
+            if r["checkin_every"] > 0:
+                raise HTTPException(403, "this is held while the sender keeps checking in")
+            sl = extras(r).get("slot")
+            if sl and not in_slot(sl, now):
+                raise HTTPException(403, f"this opens only between {sl['from']} and {sl['to']} (UTC{'+' if sl['tz'] >= 0 else '-'}{abs(sl['tz']) // 60}:{abs(sl['tz']) % 60:02d}) each day")
+            if r["paused"]:
+                raise HTTPException(403, "the sender has paused this; it cannot be opened until they resume it")
+            device = b64u(unb64u(d.get("device_pub"), 65))
+            if not verify(device, "open", fid, d.get("ts"), d.get("sig")):
+                raise HTTPException(403, "this device could not prove its key")
+            if r["approve_need"]:
+                have = store.one("SELECT COUNT(*) AS n FROM send_approvals WHERE file=? AND approved_at>0", (fid,))["n"]
+                if have < r["approve_need"]:
+                    raise HTTPException(403, f"waiting for approval: {have} of {r['approve_need']} have approved the release")
+            if extras(r).get("device"):
+                cl = store.one("SELECT approved, code FROM send_claims WHERE file=? AND device=?", (fid, device))
+                if cl is None or cl["approved"] != 1:
+                    raise HTTPException(403, "the sender must approve this device first" + (f" (your code is {cl['code']})" if cl else ""))
+            if r["pay"] and not paid_ok(r, device, now):
+                raise HTTPException(402, "this opens after payment")
+            recs = [dict(x) for x in store.q("SELECT * FROM send_recipients WHERE file=? ORDER BY idx", (fid,))]
+            if not recs and not r["forward"] and r["bound_pub"] and not hmac.compare_digest(device, r["bound_pub"]):
+                raise HTTPException(403, "this file was already opened on another device and cannot be passed on")
+            proof = str(d.get("pin_proof", ""))
+            good = bool(HEX64.match(proof))
+            decoy = good and bool(r["duress_tag"]) and hmac.compare_digest(proof, r["duress_tag"])
+            who = next((x for x in recs if good and hmac.compare_digest(proof, x["pin_tag"])), None)
+            if not decoy and who is None and not (good and not recs and hmac.compare_digest(proof, r["pin_tag"])):
+                fails = r["pin_fails"] + 1
+                store.x("UPDATE send_files SET pin_fails=? WHERE id=?", (fails, fid))
+                if fails >= tries_of(r):
+                    kill(fid, "too many wrong PINs", erase=False)
+                    return JSONResponse({"detail": "too many wrong PINs: the file has been destroyed"}, status_code=410), True, None, now
+                left = tries_of(r) - fails
+                return JSONResponse({"detail": f"wrong PIN ({left} {'try' if left == 1 else 'tries'} left)"}, status_code=403), False, None, now
+            token = secrets.token_bytes(32)
+            opens = r["opens"] + 1
+            last = bool(r["max_opens"]) and opens >= r["max_opens"]
+            if decoy:                                          # looks like an opening; releases the decoy and tells the sender
+                store.x("INSERT INTO send_tokens(token_hash, file, expires_at, kind) VALUES (?,?,?,'decoy')",
+                        (sha(token), fid, min(now + DOWNLOAD_WINDOW, r["expires_at"])))
+                event(fid, "duress PIN used", now)
+                return {"keeper_share": r["decoy_share"], "token": b64u(token), "meta": r["decoy_meta"], "size": r["decoy_size"],
+                        "kind": r["kind"], "reply_on": False, "parts": 1, "part": PART, "opens": opens, "max_opens": r["max_opens"], "last": last}, False, "duress PIN used", now
+            if who is not None:
+                if who["after"] and now < who["after"]:
+                    raise HTTPException(403, "this PIN is not valid yet")
+                if who["until"] and now >= who["until"]:
+                    raise HTTPException(403, "the time for this PIN has passed")
+                if who["unless"] is not None and any(x["opened_at"] for x in recs[:who["idx"]]):
+                    raise HTTPException(403, "this was already claimed by the person before you")
+                if who["opened_at"] and who["device"] and not hmac.compare_digest(device, who["device"]):
+                    raise HTTPException(403, "this PIN was already used on another device")
+                store.x("UPDATE send_recipients SET opened_at=?, device=? WHERE file=? AND idx=?", (now, device, fid, who["idx"]))
+            store.x("INSERT INTO send_tokens(token_hash, file, expires_at) VALUES (?,?,?)",
                     (sha(token), fid, min(now + DOWNLOAD_WINDOW, r["expires_at"])))
-            event(fid, "duress PIN used", now)
-            alarm(fid, "duress PIN used", now)
-            return {"keeper_share": r["decoy_share"], "token": b64u(token), "meta": r["decoy_meta"], "size": r["decoy_size"],
-                    "kind": r["kind"], "reply_on": False, "parts": 1, "part": PART, "opens": opens, "max_opens": r["max_opens"], "last": last}
-        if who is not None:
-            if who["after"] and now < who["after"]:
-                raise HTTPException(403, "this PIN is not valid yet")
-            if who["until"] and now >= who["until"]:
-                raise HTTPException(403, "the time for this PIN has passed")
-            if who["unless"] is not None and any(x["opened_at"] for x in recs[:who["idx"]]):
-                raise HTTPException(403, "this was already claimed by the person before you")
-            if who["opened_at"] and who["device"] and not hmac.compare_digest(device, who["device"]):
-                raise HTTPException(403, "this PIN was already used on another device")
-            store.x("UPDATE send_recipients SET opened_at=?, device=? WHERE file=? AND idx=?", (now, device, fid, who["idx"]))
-        store.x("INSERT INTO send_tokens(token_hash, file, expires_at) VALUES (?,?,?)",
-                (sha(token), fid, min(now + DOWNLOAD_WINDOW, r["expires_at"])))
-        store.x("UPDATE send_files SET opens=?, pin_fails=0, bound_pub=COALESCE(bound_pub, ?), state=?, keeper_share=? WHERE id=?",
-                (opens, None if r["forward"] or recs else device, "spent" if last else "live", None if last else r["keeper_share"], fid))
-        what = "opened" if who is None else f"opened by recipient {who['idx'] + 1}"
-        event(fid, what, now)
-        bump("opened")
-        alarm(fid, what, now)
-        return {"keeper_share": r["keeper_share"], "token": b64u(token), "meta": r["meta"], "size": r["size"],
-                "kind": r["kind"], "reply_on": bool(r["reply_on"]) and r["reply"] is None,
-                "wrap": who["wrap"] if who else None, "who": who["idx"] if who else None,
-                "parts": r["parts"], "part": PART, "opens": opens, "max_opens": r["max_opens"], "last": last}
+            store.x("UPDATE send_files SET opens=?, pin_fails=0, bound_pub=COALESCE(bound_pub, ?), state=?, keeper_share=? WHERE id=?",
+                    (opens, None if r["forward"] or recs else device, "spent" if last else "live", None if last else r["keeper_share"], fid))
+            what = "opened" if who is None else f"opened by recipient {who['idx'] + 1}"
+            event(fid, what, now)
+            bump("opened")
+            return {"keeper_share": r["keeper_share"], "token": b64u(token), "meta": r["meta"], "size": r["size"],
+                    "kind": r["kind"], "reply_on": bool(r["reply_on"]) and r["reply"] is None,
+                    "wrap": who["wrap"] if who else None, "who": who["idx"] if who else None,
+                    "parts": r["parts"], "part": PART, "opens": opens, "max_opens": r["max_opens"], "last": last}, False, what, now
 
     @app.get(api + "/files/{fid}/parts/{n}")
     def get_part(fid: str, n: int, request: Request):
-        r = row(fid)
-        token = request.headers.get("x-send-token", "")
-        t = store.one("SELECT file, expires_at, kind FROM send_tokens WHERE token_hash=?", (sha(unb64u(token, 32)),))
-        if t is None or t["file"] != fid or t["expires_at"] < time.time() or r["state"] == "dead":
-            raise HTTPException(403, "this download is no longer allowed")
-        decoy = t["kind"] == "decoy"
-        if not 0 <= n < (1 if decoy else r["parts"]):
-            raise HTTPException(404, "no such part")
-        if not decoy and not r["local"]:
-            data, used = from_machines(r, n)
-            return Response(data, media_type="application/octet-stream",
-                            headers={"Cache-Control": "no-store", "X-Send-From": "machines:" + ",".join(str(i + 1) for i in used)})
-        try:
-            with open(side(fid, "decoy") if decoy else path(fid), "rb") as f:
-                f.seek(n * (PART + TAG))
-                data = f.read(PART + TAG)
-        except FileNotFoundError:
-            raise HTTPException(410, "the sealed bytes are gone")
-        return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store", "X-Send-From": "keeper"})
+        with store.locked():
+            r = row(fid)
+            token = request.headers.get("x-send-token", "")
+            t = store.one("SELECT file, expires_at, kind FROM send_tokens WHERE token_hash=?", (sha(unb64u(token, 32)),))
+            if t is None or t["file"] != fid or t["expires_at"] < time.time() or r["state"] == "dead":
+                raise HTTPException(403, "this download is no longer allowed")
+            decoy = t["kind"] == "decoy"
+            if not 0 <= n < (1 if decoy else r["parts"]):
+                raise HTTPException(404, "no such part")
+            if decoy or r["local"]:
+                try:
+                    with open(side(fid, "decoy") if decoy else path(fid), "rb") as f:
+                        f.seek(n * (PART + TAG))
+                        data = f.read(PART + TAG)
+                except FileNotFoundError:
+                    raise HTTPException(410, "the sealed bytes are gone")
+                return Response(data, media_type="application/octet-stream", headers={"Cache-Control": "no-store", "X-Send-From": "keeper"})
+
+        # Distributed reads need not hold the registry lock during network I/O.
+        data, used = from_machines(r, n)
+        with store.locked():
+            current = row(fid)
+            active = store.one("SELECT 1 FROM send_tokens WHERE token_hash=? AND file=? AND expires_at>=?",
+                               (sha(unb64u(token, 32)), fid, time.time()))
+            if current["state"] == "dead" or current["version"] != r["version"] or active is None:
+                raise HTTPException(403, "this download is no longer allowed")
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-store", "X-Send-From": "machines:" + ",".join(str(i + 1) for i in used)})
 
     @app.post(api + "/files/{fid}/reply")
     async def reply(fid: str, request: Request):
         """One sealed message back to the sender, from someone who has just opened the send."""
         guard(request)
-        r = row(fid)
-        t = store.one("SELECT file, expires_at FROM send_tokens WHERE token_hash=?",
-                      (sha(unb64u(request.headers.get("x-send-token", ""), 32)),))
-        if t is None or t["file"] != fid or t["expires_at"] < time.time():
-            raise HTTPException(403, "a reply is sent right after opening")
-        if not r["reply_on"]:
-            raise HTTPException(402, "the sender did not ask for a reply")
-        if r["reply"] is not None:
-            raise HTTPException(409, "a reply was already sent")
         sealed = b64u(unb64u((await body(request)).get("sealed"), most=SMALL))
-        store.x("UPDATE send_files SET reply=? WHERE id=?", (sealed, fid))
-        event(fid, "reply received")
-        return {"ok": True}
+        with store.locked():
+            r = row(fid)
+            t = store.one("SELECT file, expires_at FROM send_tokens WHERE token_hash=?",
+                          (sha(unb64u(request.headers.get("x-send-token", ""), 32)),))
+            if t is None or t["file"] != fid or t["expires_at"] < time.time():
+                raise HTTPException(403, "a reply is sent right after opening")
+            if not r["reply_on"]:
+                raise HTTPException(402, "the sender did not ask for a reply")
+            if r["reply"] is not None:
+                raise HTTPException(409, "a reply was already sent")
+            store.x("UPDATE send_files SET reply=? WHERE id=?", (sealed, fid))
+            event(fid, "reply received")
+            return {"ok": True}
 
     # ---- split custody: the opening room ---------------------------------------------------------
 
@@ -1897,20 +1959,26 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     @app.put(api + "/files/{fid}/decoy")
     async def put_decoy(fid: str, request: Request):
         guard(request)
-        r = row(fid)
-        if r["state"] == "unpaid":
-            raise HTTPException(402, "this send is paid for before it is uploaded")
-        if r["state"] != "uploading" or not r["upload_hash"] or not r["duress_tag"]:
-            raise HTTPException(409, "no decoy is expected")
-        if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["upload_hash"]):
-            raise HTTPException(403, "wrong upload token")
+        def validate():
+            r = row(fid)
+            if r["state"] == "unpaid":
+                raise HTTPException(402, "this send is paid for before it is uploaded")
+            if r["state"] != "uploading" or not r["upload_hash"] or not r["duress_tag"]:
+                raise HTTPException(409, "no decoy is expected")
+            if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["upload_hash"]):
+                raise HTTPException(403, "wrong upload token")
+            return r
+
+        r = validate()
         data = await request.body()
-        if len(data) != r["decoy_size"]:
-            raise HTTPException(422, f"the decoy must be {r['decoy_size']} bytes")
-        with open(side(fid, "decoy"), "wb") as f:
-            f.write(data)
-        os.chmod(side(fid, "decoy"), 0o600)
-        return {"ok": True}
+        with store.locked():
+            r = validate()
+            if len(data) != r["decoy_size"]:
+                raise HTTPException(422, f"the decoy must be {r['decoy_size']} bytes")
+            with open(side(fid, "decoy"), "wb") as f:
+                f.write(data)
+            os.chmod(side(fid, "decoy"), 0o600)
+            return {"ok": True}
 
     def approvals(fid: str, need: int) -> dict:
         rows = store.q("SELECT idx, approved_at FROM send_approvals WHERE file=? ORDER BY idx", (fid,))
@@ -1920,8 +1988,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     async def approve(fid: str, request: Request):
         """An approver agrees to the release. Approving shows the approver nothing of the content."""
         guard(request)
-        r = row(fid)
         d = await body(request)
+        r = row(fid)
         try:
             idx = int(d["idx"])
         except (KeyError, TypeError, ValueError):
@@ -2026,39 +2094,45 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
         """Add a sealed contribution, or replace your own, until the opening time."""
         guard(request)
         sweep()
-        r = row(fid)
-        c = collect_of(r)
-        h = request.headers
-        if not hmac.compare_digest(sha(unb64u(h.get("x-send-auth"), 32)), r["auth_hash"]):
-            raise HTTPException(403, "this link does not match the send")
-        device = b64u(unb64u(h.get("x-send-device"), 65))
-        if not verify(device, "add", fid, h.get("x-send-ts"), h.get("x-send-sig")):
-            raise HTTPException(403, "this device could not prove its key")
-        now = int(time.time())
-        closes = r["open_after"] or min(r["open_until"] or r["expires_at"], r["expires_at"])
-        if r["state"] != "live" or now >= closes:
-            raise HTTPException(403, "this is closed: nothing can be added or changed any more")
+        def validate():
+            r = row(fid)
+            c = collect_of(r)
+            h = request.headers
+            if not hmac.compare_digest(sha(unb64u(h.get("x-send-auth"), 32)), r["auth_hash"]):
+                raise HTTPException(403, "this link does not match the send")
+            device = b64u(unb64u(h.get("x-send-device"), 65))
+            if not verify(device, "add", fid, h.get("x-send-ts"), h.get("x-send-sig")):
+                raise HTTPException(403, "this device could not prove its key")
+            now = int(time.time())
+            closes = r["open_after"] or min(r["open_until"] or r["expires_at"], r["expires_at"])
+            if r["state"] != "live" or now >= closes:
+                raise HTTPException(403, "this is closed: nothing can be added or changed any more")
+            return r, c, device, now
+
+        r, c, device, now = validate()
         data = await request.body()
-        if not 17 <= len(data) <= ADD_BYTES:
-            raise HTTPException(413, "a contribution is at most 4 MB")
-        mine = store.one("SELECT n, changes FROM send_adds WHERE file=? AND device=?", (fid, device))
-        count = store.one("SELECT COUNT(*) AS n FROM send_adds WHERE file=?", (fid,))["n"]
-        if mine is None and count >= c["seats"]:
-            raise HTTPException(409, "all places are taken")
-        n = mine["n"] if mine else count
-        digest = sha(data)
-        with open(side(fid, f"a{n}"), "wb") as f:
-            f.write(data)
-        os.chmod(side(fid, f"a{n}"), 0o600)
-        if mine:
-            store.x("UPDATE send_adds SET size=?, hash=?, updated_at=?, changes=changes+1 WHERE file=? AND n=?", (len(data), digest, now, fid, n))
-        else:
-            store.x("INSERT INTO send_adds(file, n, device, size, hash, first_at, updated_at) VALUES (?,?,?,?,?,?,?)",
-                    (fid, n, device, len(data), digest, now, now))
-            event(fid, "a contribution was added", now)
-        receipt = {"type": "innernet-send-receipt/1", "registry": settings.origin, "send": fid, "entry": n + 1, "sha256": digest,
-                   "received_at": now, "changes": (mine["changes"] + 1) if mine else 0}
-        return sign_record(receipt) if signer is not None else {"record": receipt}
+        with store.locked():
+            r, c, device, now = validate()
+            if not 17 <= len(data) <= ADD_BYTES:
+                raise HTTPException(413, "a contribution is at most 4 MB")
+            mine = store.one("SELECT n, changes FROM send_adds WHERE file=? AND device=?", (fid, device))
+            count = store.one("SELECT COUNT(*) AS n FROM send_adds WHERE file=?", (fid,))["n"]
+            if mine is None and count >= c["seats"]:
+                raise HTTPException(409, "all places are taken")
+            n = mine["n"] if mine else count
+            digest = sha(data)
+            with open(side(fid, f"a{n}"), "wb") as f:
+                f.write(data)
+            os.chmod(side(fid, f"a{n}"), 0o600)
+            if mine:
+                store.x("UPDATE send_adds SET size=?, hash=?, updated_at=?, changes=changes+1 WHERE file=? AND n=?", (len(data), digest, now, fid, n))
+            else:
+                store.x("INSERT INTO send_adds(file, n, device, size, hash, first_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+                        (fid, n, device, len(data), digest, now, now))
+                event(fid, "a contribution was added", now)
+            receipt = {"type": "innernet-send-receipt/1", "registry": settings.origin, "send": fid, "entry": n + 1, "sha256": digest,
+                       "received_at": now, "changes": (mine["changes"] + 1) if mine else 0}
+            return sign_record(receipt) if signer is not None else {"record": receipt}
 
     def adds_reader(r: dict, c: dict, d: dict) -> tuple[bool, str]:
         """(may read the contributions now, this device)."""
@@ -2169,61 +2243,68 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
     async def version(fid: str, request: Request):
         guard(request)
         d = await body(request)
-        r = owner_call(fid, "version", d)
-        if r["state"] != "live":
-            raise HTTPException(409, "only a send that is waiting can get a new version")
-        if r["versions_left"] < 1:
-            raise HTTPException(402, "no new versions were bought for this send")
-        if store.one("SELECT COUNT(*) AS n FROM send_recipients WHERE file=?", (fid,))["n"] or r["holders"]:
-            raise HTTPException(409, "a send with named recipients or key holders cannot get a new version")
-        try:
-            size, parts = int(d["size"]), int(d["parts"])
-        except (KeyError, TypeError, ValueError):
-            raise HTTPException(422, "size and parts are needed")
-        plain = size - parts * TAG
-        if parts < 1 or plain < 1 or parts != math.ceil(plain / PART) or size > max(r["size"], limits()["max_bytes"] + parts * TAG):
-            raise HTTPException(422, "a new version is at most as large as the plan that was paid for")
-        upload = secrets.token_bytes(32)
-        store.x("UPDATE send_files SET next_share=?, next_meta=?, next_size=?, next_parts=?, next_got=0, next_upload=? WHERE id=?",
-                (b64u(unb64u(d.get("keeper_share"), 32)), b64u(unb64u(d.get("meta"), most=SMALL)), size, parts, sha(upload), fid))
-        open(side(fid, "next"), "wb").close()
-        os.chmod(side(fid, "next"), 0o600)
-        return {"upload": b64u(upload), "part": PART}
+        with store.locked():
+            r = owner_call(fid, "version", d)
+            if r["state"] != "live":
+                raise HTTPException(409, "only a send that is waiting can get a new version")
+            if r["versions_left"] < 1:
+                raise HTTPException(402, "no new versions were bought for this send")
+            if store.one("SELECT COUNT(*) AS n FROM send_recipients WHERE file=?", (fid,))["n"] or r["holders"]:
+                raise HTTPException(409, "a send with named recipients or key holders cannot get a new version")
+            try:
+                size, parts = int(d["size"]), int(d["parts"])
+            except (KeyError, TypeError, ValueError):
+                raise HTTPException(422, "size and parts are needed")
+            plain = size - parts * TAG
+            if parts < 1 or plain < 1 or parts != math.ceil(plain / PART) or size > max(r["size"], limits()["max_bytes"] + parts * TAG):
+                raise HTTPException(422, "a new version is at most as large as the plan that was paid for")
+            upload = secrets.token_bytes(32)
+            store.x("UPDATE send_files SET next_share=?, next_meta=?, next_size=?, next_parts=?, next_got=0, next_upload=? WHERE id=?",
+                    (b64u(unb64u(d.get("keeper_share"), 32)), b64u(unb64u(d.get("meta"), most=SMALL)), size, parts, sha(upload), fid))
+            open(side(fid, "next"), "wb").close()
+            os.chmod(side(fid, "next"), 0o600)
+            return {"upload": b64u(upload), "part": PART}
 
     @app.put(api + "/files/{fid}/vparts/{n}")
     async def put_vpart(fid: str, n: int, request: Request):
         guard(request)
-        r = row(fid)
-        if r["state"] != "live" or not r["next_upload"]:
-            raise HTTPException(409, "no new version is being uploaded")
-        if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["next_upload"]):
-            raise HTTPException(403, "wrong upload token")
-        if n != r["next_got"]:
-            raise HTTPException(409, f"part {r['next_got']} is next")
-        want = PART + TAG if n < r["next_parts"] - 1 else r["next_size"] - (r["next_parts"] - 1) * (PART + TAG)
+        def validate():
+            r = row(fid)
+            if r["state"] != "live" or not r["next_upload"]:
+                raise HTTPException(409, "no new version is being uploaded")
+            if not hmac.compare_digest(sha(unb64u(request.headers.get("x-send-upload"), 32)), r["next_upload"]):
+                raise HTTPException(403, "wrong upload token")
+            if n != r["next_got"]:
+                raise HTTPException(409, f"part {r['next_got']} is next")
+            want = PART + TAG if n < r["next_parts"] - 1 else r["next_size"] - (r["next_parts"] - 1) * (PART + TAG)
+            return r, want
+
+        r, want = validate()
         data = await request.body()
-        if len(data) != want:
-            raise HTTPException(422, f"part {n} must be {want} bytes")
-        with open(side(fid, "next"), "ab") as f:
-            f.write(data)
-        if n + 1 < r["next_parts"]:
-            store.x("UPDATE send_files SET next_got=? WHERE id=?", (n + 1, fid))
-            return {"got": n + 1, "live": False}
-        os.replace(side(fid, "next"), path(fid))
-        for sh in store.q("SELECT provider FROM send_shards WHERE file=?", (fid,)):     # the old shards no longer match
-            store.x("INSERT OR IGNORE INTO send_trash(provider, lease, since) VALUES (?,?,?)", (sh["provider"], fid, int(time.time())))
-        store.x("DELETE FROM send_shards WHERE file=?", (fid,))
-        store.x("UPDATE send_files SET local=1 WHERE id=?", (fid,))
-        h = hashlib.sha256()
-        with open(path(fid), "rb") as f:
-            for block in iter(lambda: f.read(1 << 20), b""):
-                h.update(block)
-        store.x("UPDATE send_files SET keeper_share=next_share, meta=next_meta, size=next_size, parts=next_parts, seal_hash=?, version=version+1, "
-                "versions_left=versions_left-1, next_share=NULL, next_meta=NULL, next_upload=NULL, next_size=0, next_parts=0, next_got=0 WHERE id=?",
-                (h.hexdigest(), fid))
-        store.x("DELETE FROM send_tokens WHERE file=?", (fid,))
-        event(fid, f"new version {r['version'] + 1}")
-        return {"got": n + 1, "live": True, "version": r["version"] + 1}
+        with store.locked():
+            r, want = validate()
+            if len(data) != want:
+                raise HTTPException(422, f"part {n} must be {want} bytes")
+            with open(side(fid, "next"), "ab") as f:
+                f.write(data)
+            if n + 1 < r["next_parts"]:
+                store.x("UPDATE send_files SET next_got=? WHERE id=?", (n + 1, fid))
+                return {"got": n + 1, "live": False}
+            os.replace(side(fid, "next"), path(fid))
+            for sh in store.q("SELECT provider FROM send_shards WHERE file=?", (fid,)):     # the old shards no longer match
+                store.x("INSERT OR IGNORE INTO send_trash(provider, lease, since) VALUES (?,?,?)", (sh["provider"], fid, int(time.time())))
+            store.x("DELETE FROM send_shards WHERE file=?", (fid,))
+            store.x("UPDATE send_files SET local=1 WHERE id=?", (fid,))
+            h = hashlib.sha256()
+            with open(path(fid), "rb") as f:
+                for block in iter(lambda: f.read(1 << 20), b""):
+                    h.update(block)
+            store.x("UPDATE send_files SET keeper_share=next_share, meta=next_meta, size=next_size, parts=next_parts, got=next_parts, seal_hash=?, version=version+1, "
+                    "versions_left=versions_left-1, next_share=NULL, next_meta=NULL, next_upload=NULL, next_size=0, next_parts=0, next_got=0 WHERE id=?",
+                    (h.hexdigest(), fid))
+            store.x("DELETE FROM send_tokens WHERE file=?", (fid,))
+            event(fid, f"new version {r['version'] + 1}")
+            return {"got": n + 1, "live": True, "version": r["version"] + 1}
 
     # ---- spread: shards on machines of the network ----------------------------------------------
 
@@ -2263,7 +2344,17 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
             raise HTTPException(503, f"only {len(got)} of the {SPREAD_K} machines needed answered; try again later")
         return decode(got, SPREAD_K, r["spread"], part_len(r, n)), sorted(got)
 
+    placement_lock = threading.Lock()
+
     def place_once(budget: int = 256 << 20) -> None:
+        if not placement_lock.acquire(blocking=False):
+            return
+        try:
+            place_pass(budget)
+        finally:
+            placement_lock.release()
+
+    def place_pass(budget: int) -> None:
         """Move shards from the keeper to machines, one shard per machine, as machines become available.
         When every shard is on its own machine, the keeper removes its copy. Also deletes leases of ended sends."""
         if machines is None:
@@ -2287,7 +2378,8 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                 return
             held = {x["idx"]: x["provider"] for x in store.q("SELECT idx, provider FROM send_shards WHERE file=?", (r["id"],))}
             missing = [i for i in range(r["spread"]) if i not in held]
-            picks = pick_machines([c for c in cands if c["id"] not in set(held.values())], len(missing))
+            pending = {x["provider"] for x in store.q("SELECT provider FROM send_trash WHERE lease=?", (r["id"],))}
+            picks = pick_machines([c for c in cands if c["id"] not in set(held.values()) | pending], len(missing))
             plan, failed = list(zip(missing, picks)), set()
             if not plan:
                 continue
@@ -2305,19 +2397,27 @@ def register(app, *, store, settings, P: str, guard, client_ip, limiter, page, r
                                 store.x("INSERT OR IGNORE INTO send_trash(provider, lease, since) VALUES (?,?,?)", (c["id"], r["id"], int(time.time())))
             except FileNotFoundError:
                 continue
-            now = int(time.time())
-            for idx, c in plan:
-                if idx in failed:
+            with store.locked():
+                current = store.one("SELECT state, version, local, seal_hash FROM send_files WHERE id=?", (r["id"],))
+                if (current is None or current["state"] == "dead" or current["version"] != r["version"]
+                        or current["seal_hash"] != r["seal_hash"] or not current["local"]):
+                    for _, c in plan:
+                        store.x("INSERT OR IGNORE INTO send_trash(provider, lease, since) VALUES (?,?,?)",
+                                (c["id"], r["id"], int(time.time())))
                     continue
-                store.x("INSERT OR REPLACE INTO send_shards(file, idx, provider, name, region, placed_at) VALUES (?,?,?,?,?,?)",
-                        (r["id"], idx, c["id"], c["name"], c.get("region", ""), now))
-                event(r["id"], f"shard {idx + 1} placed on {c['name']}", now)
-                budget -= r["size"] // SPREAD_K
-            placed = store.q("SELECT DISTINCT provider FROM send_shards WHERE file=?", (r["id"],))
-            if len(placed) == r["spread"]:              # every shard on its own machine: the keeper lets go of its copy
-                drop_bytes(r["id"])
-                store.x("UPDATE send_files SET local=0 WHERE id=?", (r["id"],))
-                event(r["id"], f"all {r['spread']} shards are on machines; the keeper removed its copy", now)
+                now = int(time.time())
+                for idx, c in plan:
+                    if idx in failed:
+                        continue
+                    store.x("INSERT OR REPLACE INTO send_shards(file, idx, provider, name, region, placed_at) VALUES (?,?,?,?,?,?)",
+                            (r["id"], idx, c["id"], c["name"], c.get("region", ""), now))
+                    event(r["id"], f"shard {idx + 1} placed on {c['name']}", now)
+                    budget -= r["size"] // SPREAD_K
+                placed = store.q("SELECT DISTINCT provider FROM send_shards WHERE file=?", (r["id"],))
+                if len(placed) == r["spread"]:              # every shard on its own machine: the keeper lets go of its copy
+                    store.x("UPDATE send_files SET local=0 WHERE id=?", (r["id"],))
+                    drop_bytes(r["id"])
+                    event(r["id"], f"all {r['spread']} shards are on machines; the keeper removed its copy", now)
 
     app.state.send_place = place_once
 
