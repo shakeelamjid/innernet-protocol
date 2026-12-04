@@ -14,6 +14,9 @@ export class Innernet {
  async read(id){return this.result(await this.request('/v1/objects/'+encodeURIComponent(id)));}
  async latest(kind,namespace,key){return this.result(await this.request('/v1/latest/'+[kind,namespace,key].map(encodeURIComponent).join('/')));}
  async revoke(id){return this.result(await this.request('/v1/objects/'+encodeURIComponent(id),'DELETE'));}
+ async workflow(id){return this.result(await this.request('/v1/workflows/'+encodeURIComponent(id)));}
+ async workflowAction(id,action,body,idempotencyKey){if(!['append','close','accept','complete','approve','reject','sign','check_in'].includes(action)||!idempotencyKey)throw Error('Invalid action or missing idempotency key');return this.result(await this.request('/v1/workflows/'+encodeURIComponent(id)+'/actions/'+action,'POST',body,{'Idempotency-Key':idempotencyKey}));}
+ async resolveIdentity(id){return this.result(await this.request('/v1/identities/'+encodeURIComponent(id)));}
  async redeem(id,capability){return this.result(await this.request('/v1/redeem/'+encodeURIComponent(id),'POST',{}, {Authorization:'Bearer '+capability}));}
 }
 function canonical(o){if(o===null||typeof o!=='object')return JSON.stringify(o);if(Array.isArray(o))return '['+o.map(canonical).join(',')+']';return '{'+Object.keys(o).sort().map(k=>JSON.stringify(k)+':'+canonical(o[k])).join(',')+'}';}

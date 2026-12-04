@@ -1,1 +1,1 @@
-{"name":"@innernet/agent-sdk","version":"0.1.0","type":"module","exports":"./index.js","types":"./index.d.ts","engines":{"node":">=20"},"files":["index.js","index.d.ts","README.md"]}
+{"name":"@innernet/agent-sdk","version":"0.2.0","type":"module","exports":"./index.js","types":"./index.d.ts","engines":{"node":">=20"},"files":["index.js","index.d.ts","README.md"]}

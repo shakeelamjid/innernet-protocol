@@ -34,4 +34,10 @@ class Innernet:
  def latest(self,kind,namespace,key): return self.http.get(f'/v1/latest/{kind}/{namespace}/{key}').raise_for_status().json()
  def revoke(self,object_id): return self.http.delete('/v1/objects/'+object_id).raise_for_status().json()
  def redeem(self,object_id,capability): return self.http.post('/v1/redeem/'+object_id,content=b'',headers={'Authorization':'Bearer '+capability}).raise_for_status().json()
+ def workflow(self,object_id): return self.http.get('/v1/workflows/'+object_id).raise_for_status().json()
+ def workflow_action(self,object_id,action,body,*,idempotency_key):
+  if action not in ('append','close','accept','complete','approve','reject','sign','check_in'): raise ValueError('Invalid action')
+  return self.http.post('/v1/workflows/'+object_id+'/actions/'+action,json=body,headers={'Idempotency-Key':idempotency_key}).raise_for_status().json()
+ def resolve_identity(self,object_id): return self.http.get('/v1/identities/'+object_id).raise_for_status().json()
+ def workflow_tools(self): return self.http.get('/v1/workflow-tools').raise_for_status().json()['tools']
  def close(self): self.http.close()

@@ -1,5 +1,5 @@
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "services": [
     {
       "id": 1,
@@ -51,10 +51,10 @@
       "name": "Shared Agent Workspace",
       "operation": "create_agent_workspace",
       "price_microusdc": 10000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "workspace",
+      "description": "Shared encrypted workspace with capability-scoped member access and append-only entries.",
+      "path": "/v1/create_agent_workspace"
     },
     {
       "id": 6,
@@ -84,10 +84,10 @@
       "name": "Persistent Agent Mailbox",
       "operation": "create_agent_mailbox",
       "price_microusdc": 5000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "mailbox",
+      "description": "Persistent encrypted mailbox; authorized senders append messages and owner reads them.",
+      "path": "/v1/create_agent_mailbox"
     },
     {
       "id": 9,
@@ -95,10 +95,10 @@
       "name": "Agent Task Delegation",
       "operation": "delegate_agent_task",
       "price_microusdc": 10000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "task",
+      "description": "Delegate an encrypted task to one capability holder; accept and return encrypted result.",
+      "path": "/v1/delegate_agent_task"
     },
     {
       "id": 10,
@@ -161,10 +161,10 @@
       "name": "Agent Identity & Authentication",
       "operation": "register_agent_identity",
       "price_microusdc": 5000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "identity",
+      "description": "Register an expiring self-asserted Ed25519 identity with proof of private-key possession; publicly resolve by ID.",
+      "path": "/v1/register_agent_identity"
     },
     {
       "id": 16,
@@ -172,10 +172,10 @@
       "name": "Human Approval Requests",
       "operation": "request_human_approval",
       "price_microusdc": 20000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "approval",
+      "description": "Request a capability-based human decision on a specified SHA-256 digest; explicit browser approval or rejection.",
+      "path": "/v1/request_human_approval"
     },
     {
       "id": 17,
@@ -183,10 +183,10 @@
       "name": "Multi-Party Approval",
       "operation": "request_multi_party_approval",
       "price_microusdc": 50000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "quorum",
+      "description": "Require a threshold of distinct participant capabilities to approve a specified digest.",
+      "path": "/v1/request_multi_party_approval"
     },
     {
       "id": 18,
@@ -194,10 +194,10 @@
       "name": "Secure Data Collection",
       "operation": "create_data_collection",
       "price_microusdc": 20000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "collection",
+      "description": "Collect encrypted responses from authorized participants; owner can close collection.",
+      "path": "/v1/create_data_collection"
     },
     {
       "id": 19,
@@ -205,10 +205,10 @@
       "name": "Document & File Requests",
       "operation": "request_document_upload",
       "price_microusdc": 10000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "upload",
+      "description": "Request one encrypted file submission per authorized participant.",
+      "path": "/v1/request_document_upload"
     },
     {
       "id": 20,
@@ -216,10 +216,10 @@
       "name": "Document Signing",
       "operation": "request_document_signature",
       "price_microusdc": 20000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "signature",
+      "description": "Request an Ed25519 signature over a specific document digest and workflow ID from a designated public key; not a qualified e-signature.",
+      "path": "/v1/request_document_signature"
     },
     {
       "id": 21,
@@ -271,10 +271,10 @@
       "name": "Conditional Data Escrow",
       "operation": "create_conditional_escrow",
       "price_microusdc": 20000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "escrow",
+      "description": "Release client-encrypted data to a separate recipient capability only after threshold approvals; not financial escrow.",
+      "path": "/v1/create_conditional_escrow"
     },
     {
       "id": 26,
@@ -293,10 +293,10 @@
       "name": "Dead Man's Switch",
       "operation": "create_check_in_deadline",
       "price_microusdc": 10000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "checkin",
+      "description": "Release client-encrypted data on missed check-in; owner can extend deadline before release within retention limit.",
+      "path": "/v1/create_check_in_deadline"
     },
     {
       "id": 28,
@@ -315,10 +315,10 @@
       "name": "Sealed Bidding & Quotations",
       "operation": "create_sealed_bidding",
       "price_microusdc": 20000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "bidding",
+      "description": "Collect one encrypted bid per capability and reveal submissions through workflow API only after deadline; use separate encryption keys withheld until closing if cryptographic secrecy is required.",
+      "path": "/v1/create_sealed_bidding"
     },
     {
       "id": 30,

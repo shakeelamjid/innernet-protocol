@@ -12,7 +12,7 @@ def main():
   try:
    m=json.loads(line); ident=m.get('id'); method=m.get('method'); p=m.get('params',{})
    if 'id' not in m: continue
-   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.1.0'}}
+   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.2.0'}}
    elif method=='ping': result={}
    elif method=='tools/list':
     result={'tools':[]}
@@ -20,8 +20,20 @@ def main():
      if s['status']!='implemented': continue
      schema=s['input_schema']; schema['properties']['idempotency_key']={'type':'string','description':'Persist and reuse this key and the same encrypted request on retries.'}; schema['required'].append('idempotency_key')
      result['tools'].append({'name':'innernet_'+s['operation'],'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC.','inputSchema':schema})
+    for t in c.workflow_tools():
+     if t['name']=='innernet_workflow_action':
+      t['inputSchema']['properties']['idempotency_key']={'type':'string'}; t['inputSchema']['required'].append('idempotency_key')
+     result['tools'].append(t)
    elif method=='tools/call':
-    args=dict(p['arguments']); idem=args.pop('idempotency_key'); name=p['name']; assert name.startswith('innernet_'); out=c.call(name[9:],args,idempotency_key=idem); result={'content':[{'type':'text','text':json.dumps(out)}]}
+    args=dict(p['arguments']); name=p['name']
+    if name=='innernet_get_workflow': out=c.workflow(args['id'])
+    elif name=='innernet_resolve_identity': out=c.resolve_identity(args['id'])
+    elif name=='innernet_workflow_action':
+     if args['action'] not in ('append','close','accept','complete','check_in'): raise ValueError('Restricted action')
+     out=c.workflow_action(args['id'],args['action'],args['body'],idempotency_key=args['idempotency_key'])
+    else:
+     idem=args.pop('idempotency_key'); assert name.startswith('innernet_'); out=c.call(name[9:],args,idempotency_key=idem)
+    result={'content':[{'type':'text','text':json.dumps(out)}]}
    else:
     print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32601,'message':'Method not found'}}),flush=True); continue
    reply={'jsonrpc':'2.0','id':ident,'result':result}

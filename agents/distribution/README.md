@@ -7,7 +7,7 @@ Use `GET /v1/services` as canonical service manifest. Publish only implemented, 
 - OpenAI/ChatGPT, Claude, Codex, Cursor, Windsurf, Gemini/ADK, Copilot: test remote/local MCP and platform-specific policies. Hosted clients may require OAuth and may not permit automated crypto payment. Use supported auth or authorized local wallet adapters only.
 - LangChain/LangGraph, CrewAI, AutoGen, Coinbase AgentKit, n8n, Make, Zapier, Dify, Flowise, ElizaOS: integrate REST/SDK or local MCP; native wrappers/community nodes are future work.
 - npm/PyPI: verify package name ownership, audit, publish signed release, pin versions. SDK packages currently install from source.
-- A2A: wait for task delegation implementation and conformance testing. No agent card is advertised yet.
+- A2A: task delegation is implemented for staging; wait for A2A protocol implementation and conformance testing. No agent card is advertised yet.
 
 Example local MCP config (replace paths, use secret injection instead of inline values):
 ```json

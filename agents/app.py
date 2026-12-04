@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse, Response
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from payments import Payments, b64, unb64
+import workflows
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -46,14 +47,16 @@ def create_app(path=None,payments=None,dev_token=None):
  CREATE INDEX IF NOT EXISTS owned ON objects(owner,state,expires);
  CREATE TABLE IF NOT EXISTS requests(owner TEXT, idem TEXT, fingerprint TEXT, payment TEXT UNIQUE, object_id TEXT, status TEXT, settlement TEXT, result TEXT, PRIMARY KEY(owner,idem));
  CREATE TABLE IF NOT EXISTS transactions(network TEXT, tx TEXT, PRIMARY KEY(network,tx));'''); db.commit()
+ workflows.configure(db)
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
  def signed(data): return {'record':data,'signature':base64.b64encode(key.sign(canon(data))).decode(),'public_key':public,'algorithm':'Ed25519'}
  def available(amount):
   try: return pay.accepts(amount)
   except Exception: fail(503,'Payment facilitator unavailable')
- def prepare(s,b):
+ def prepare(s,b,who):
   if not isinstance(b,dict): fail(422,'JSON object required')
   mode=s['mode']; now=int(time.time()); ttl=integer(b.get('ttl_seconds',86400),60,MAX_TTL); cap=None; at=now
+  if mode in workflows.MODES: return workflows.prepare(mode,b,now,ttl,who,text=text,HEX=HEX,integer=integer,ciphertext=ciphertext,fail=fail)
   if mode in ('proof','audit'):
    if set(b)-{'sha256','ttl_seconds'}: fail(422,'Only a digest and TTL are accepted')
    payload={'sha256':text(b.get('sha256'),HEX)}
@@ -74,7 +77,9 @@ def create_app(path=None,payments=None,dev_token=None):
  def schema(s):
   mode=s['mode']; props={'ttl_seconds':{'type':'integer','minimum':60,'maximum':MAX_TTL,'default':86400}}; req=[]
   def field(n,v): props[n]=v; req.append(n)
-  if mode in ('proof','audit'): field('sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
+  if mode in workflows.MODES:
+   for n,v in workflows.fields(mode).items(): field(n,v)
+  elif mode in ('proof','audit'): field('sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
   elif mode=='grant': field('object_id',{'type':'string','pattern':'^[0-9a-f]{64}$'}); field('capability_sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
   else:
    field('envelope',{'type':'object','properties':{'alg':{'const':'A256GCM'},'nonce':{'type':'string'},'ciphertext':{'type':'string'}},'required':['alg','nonce','ciphertext'],'additionalProperties':False})
@@ -109,7 +114,7 @@ def create_app(path=None,payments=None,dev_token=None):
     if old['fingerprint']!=fingerprint: fail(409,'Idempotency key reused with different request')
     if old['status']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))} if old['settlement'] else {})
     fail(409,'Request pending or settlement uncertain; do not retry with a new key. Contact operator.')
-  payload,expires,at,cap=prepare(s,b)
+  payload,expires,at,cap=prepare(s,b,who)
   sig=r.headers.get('payment-signature'); p=req=None
   if not bypass:
    accepts=available(s['price_microusdc'])
@@ -129,12 +134,13 @@ def create_app(path=None,payments=None,dev_token=None):
   with lock,db:
    if db.execute('SELECT 1 FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone(): fail(409,'Concurrent request; retry same key')
    db.execute("DELETE FROM objects WHERE expires<=? AND state='active' AND mode NOT IN ('audit','proof')",(now,))
+   db.execute('DELETE FROM workflow_events WHERE NOT EXISTS (SELECT 1 FROM objects o WHERE o.id=workflow_events.object_id)',())
    for scope,params,limit,countlim in [('owner=?',(who,),8*MAX,2000),('1=1',(),128*MAX,20000)]:
     count,size=db.execute('SELECT count(*),coalesce(sum(length(body)),0) FROM objects WHERE '+scope,params).fetchone()
     if count>=countlim or size+len(canon(payload))>limit: fail(429,'Storage quota exceeded')
    if s['mode']=='grant':
     target=db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(payload['object_id'],who,now)).fetchone()
-    if not target or target['mode'] in ('once','grant','schedule','proof','audit'): fail(404,'Shareable object not found')
+    if not target or target['mode'] in ('once','grant','schedule','proof','audit') or target['mode'] in workflows.MODES: fail(404,'Shareable object not found')
     expires=min(expires,target['expires'])
    try: db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)',(who,idem,fingerprint,payhash,obj,'pending',None,None))
    except sqlite3.IntegrityError: fail(409,'Payment already reserved')
@@ -149,6 +155,9 @@ def create_app(path=None,payments=None,dev_token=None):
     try: db.execute('INSERT INTO transactions VALUES(?,?)',(settlement['network'],settlement['transaction']))
     except sqlite3.IntegrityError: fail(409,'Settlement transaction already used; operator review required')
    result={'id':obj,'operation':op,'expires_at':expires,'available_at':at}
+   if s['mode'] in workflows.MODES: result['workflow_path']='/v1/workflows/'+obj
+   if s['mode'] in workflows.DECISION: result['approval_path']='/approve/'+obj
+   if s['mode']=='identity': result['identity_path']='/v1/identities/'+obj
    if cap: result['redeem_path']='/v1/redeem/'+obj
    if s['mode'] in ('proof','audit'):
     record={'id':obj,'operation':op,'sha256':payload['sha256'],'issued_at':int(time.time()),'owner':who}
@@ -172,6 +181,7 @@ def create_app(path=None,payments=None,dev_token=None):
  for op,s in OPS.items(): app.add_api_route(s['path'],route(op),methods=['POST'],operation_id=op,summary=s['name'],description=s['description'],openapi_extra={'parameters':[{'name':'Authorization','in':'header','required':True,'schema':{'type':'string'}},{'name':'Idempotency-Key','in':'header','required':True,'schema':{'type':'string'}},{'name':'PAYMENT-SIGNATURE','in':'header','required':False,'schema':{'type':'string'}}],'requestBody':{'content':{'application/json':{'schema':schema(s)}}}})
  def fetch(who,obj):
   return db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(obj,who,int(time.time()))).fetchone()
+ can_redeem,get_workflow,workflow_action,resolve_identity=workflows.install(app,db,lock,owner=owner,text=text,LABEL=LABEL,fail=fail,ciphertext=ciphertext,signed=signed,canon=canon,sha=sha,fetch=fetch)
  def view(row): return {'id':row['id'],'operation':row['op'],'data':json.loads(row['body']),'expires_at':row['expires']}
  @app.get('/v1/objects/{obj}')
  def read(obj:str,r:Request):
@@ -202,18 +212,21 @@ def create_app(path=None,payments=None,dev_token=None):
    row=fetch(who,obj)
    if not row: fail(404,'Object not found')
    if row['mode'] in ('audit','proof'): fail(409,'Signed evidence cannot be deleted via this endpoint')
-   db.execute('DELETE FROM objects WHERE id=?',(obj,)); return {'revoked':True}
+   db.execute('DELETE FROM workflow_events WHERE object_id=?',(obj,)); db.execute('DELETE FROM objects WHERE id=?',(obj,)); return {'revoked':True}
  @app.post('/v1/redeem/{obj}')
  def redeem(obj:str,r:Request):
   cap=token(r.headers.get('authorization','').removeprefix('Bearer ')); now=int(time.time())
   with lock,db:
    row=db.execute("SELECT * FROM objects WHERE id=? AND cap=? AND state='active' AND expires>? AND available<=? AND used=0",(obj,cap,now,now)).fetchone()
-   if not row: fail(404,'Unavailable')
+   if not row or not can_redeem(row): fail(404,'Unavailable')
    if row['mode']=='grant':
     row=fetch(row['owner'],json.loads(row['body'])['object_id'])
     if not row: fail(404,'Unavailable')
    if row['mode']=='once': db.execute('UPDATE objects SET used=1 WHERE id=?',(obj,))
    return view(row)
+ followups=[{'name':'innernet_get_workflow','description':'Read an authorized workflow and its visible events. Use your configured owner or participant capability.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_resolve_identity','description':'Resolve a self-asserted Ed25519 agent identity by ID; not real-world identity verification.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_workflow_action','description':'Append encrypted data, close a collection, accept or complete a task, or extend an armed check-in. Approval and signature actions are excluded; use explicit authorized interfaces.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'},'action':{'enum':['append','close','accept','complete','check_in']},'body':{'type':'object'}},'required':['id','action','body'],'additionalProperties':False}}]
+ @app.get('/v1/workflow-tools')
+ def workflow_tools(): return {'tools':followups}
  @app.get('/mcp')
  def mcp_get(): return Response(status_code=405,headers={'Allow':'POST'})
  @app.post('/mcp')
@@ -225,10 +238,19 @@ def create_app(path=None,payments=None,dev_token=None):
   def err(code,msg): return {'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
   if method=='initialize': return ok({'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-services','version':CAT['version']}})
   if method=='ping': return ok({})
-  if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Requires bearer and x402 payment (or operator test grant).','inputSchema':schema(s)} for op,s in OPS.items()]})
+  if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Requires bearer and x402 payment (or operator test grant).','inputSchema':schema(s)} for op,s in OPS.items()]+followups})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
    if name=='innernet_list_services': result=catalog()
+   elif name in {x['name'] for x in followups}:
+    try:
+     obj=text(args.get('id'),HEX)
+     if name=='innernet_get_workflow': result=get_workflow(obj,r)
+     elif name=='innernet_resolve_identity': result=resolve_identity(obj)
+     else:
+      if args.get('action') not in ('append','close','accept','complete','check_in') or not isinstance(args.get('body'),dict): fail(422,'Invalid or restricted workflow action')
+      result=workflow_action(obj,args['action'],args['body'],r)
+    except HTTPException as e: return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
    elif name.startswith('innernet_') and name[9:] in OPS:
     try: out=process(name[9:],args,r)
     except HTTPException as e: return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})

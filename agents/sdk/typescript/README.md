@@ -1,2 +1,5 @@
 # INNERNET Agent SDK (preview)
 Install locally with `npm install ./agents/sdk/typescript`. Node 20+. See agents/README.md for payment signer, encryption, retry and deployment requirements. Package is not published. Never send plaintext secrets or wallet private keys to a tool host.
+
+### Workflows (0.2.0)
+Use `client.workflow(id)`, `client.workflowAction(id, action, body, idempotencyKey)`, and `client.resolveIdentity(id)`. Use a dedicated participant token in a separate client. See `agents/WORKFLOWS.md` for the complete operation contract and security limits.
