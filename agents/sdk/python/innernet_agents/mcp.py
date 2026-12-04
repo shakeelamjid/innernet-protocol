@@ -14,7 +14,7 @@ def main():
   try:
    m=json.loads(line); ident=m.get('id'); method=m.get('method'); p=m.get('params',{})
    if 'id' not in m: continue
-   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.5.0'}}
+   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'1.0.0rc1'}}
    elif method=='ping': result={}
    elif method=='tools/list':
     result={'tools':[]}

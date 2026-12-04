@@ -10,7 +10,7 @@ import workflows
 import extras
 import settlement_journal
 import access, credits, funding, discovery as discovery_meta
-import operations, guard
+import operations, guard, accounts_portal
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -21,7 +21,12 @@ def fail(n,msg): raise HTTPException(n,msg)
 def token(s):
  if not isinstance(s,str) or not TOKEN.fullmatch(s): fail(401,'A random 32-byte base64url bearer token is required')
  return sha(s.encode())
-def owner(r): return getattr(r.state,'oauth_owner',None) or token(r.headers.get('authorization','').removeprefix('Bearer '))
+def owner(r):
+ k=getattr(r.state,'managed_key',None)
+ if k: return k['agent']
+ raw=r.headers.get('authorization','').removeprefix('Bearer ')
+ if raw.startswith(('ina_','ink_')): fail(401,'Invalid credential for this resource')
+ return getattr(r.state,'oauth_owner',None) or token(raw)
 def idem_for(r): return getattr(r.state,'idem',None) or r.headers.get('idempotency-key','')
 def integer(v,lo,hi):
  if type(v) is not int or not lo<=v<=hi: fail(422,'Invalid integer range')
@@ -58,6 +63,7 @@ def create_app(path=None,payments=None,dev_token=None):
  settlement_journal.configure(db)
  credits.configure(db)
  funding.configure(db)
+ accounts_portal.configure(db)
  oauth=access.OAuth(origin)
  sellers,hooks=extras.config()
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
@@ -105,12 +111,27 @@ def create_app(path=None,payments=None,dev_token=None):
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
  @app.middleware('http')
  async def limits(r,call_next):
-  if (r.url.path in ('/mcp','/a2a') or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))) and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
+  if (r.url.path in ('/mcp','/a2a','/a2a/v1') or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))) and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
   if r.method=='POST':
    size=r.headers.get('content-length')
    if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
    if int(size)>MAX_BODY: return JSONResponse({'detail':'Body too large'},413)
-  if oauth.client and (r.url.path=='/mcp' or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))):
+  raw=r.headers.get('authorization','').removeprefix('Bearer ')
+  if raw.startswith('ink_'):
+   try:
+    with lock: k=accounts_portal.managed(db,raw)
+   except HTTPException as e: return JSONResponse({'detail':e.detail},e.status_code)
+   path=r.url.path; scope=k['scope']; r.state.managed_key=k
+   funding_path=path=='/v1/credits/topups' or path.startswith('/v1/credits/topups/')
+   if scope=='fund':
+    if not (funding_path or (r.method=='GET' and path in ('/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/networks','/v1/payment-readiness'))): return JSONResponse({'detail':'Funding-only key'},403)
+   elif funding_path or path.startswith(('/v1/delivery/','/mcp/funding','/v1/accounts','/ops/','/v1/redeem/')):
+    return JSONResponse({'detail':'This operation requires a separate authorized credential'},403)
+   elif scope=='read' and r.method not in ('GET','HEAD') and path!='/mcp': return JSONResponse({'detail':'Read-only key'},403)
+   elif scope=='write':
+    if r.headers.get('payment-signature'): return JSONResponse({'detail':'Managed write keys use service credits only'},403)
+    r.state.use_credit=True
+  if not getattr(r.state,'managed_key',None) and oauth.client and (r.url.path=='/mcp' or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))):
    raw=r.headers.get('authorization','').removeprefix('Bearer ')
    try: r.state.oauth_owner,r.state.scopes=await __import__('starlette.concurrency',fromlist=['run_in_threadpool']).run_in_threadpool(oauth.verify,raw)
    except HTTPException as e:
@@ -149,6 +170,7 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/.well-known/x402')
  def discovery(): return {'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in OPS.values()],'catalog':origin+'/v1/services','openapi':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'}}
  def process(op,b,r):
+  if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
   s=OPS[op]; who=owner(r); idem=text(idem_for(r),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
   use_credit=bool(getattr(r.state,'use_credit',False) or r.headers.get('x-innernet-billing')=='credit') and not bypass
   if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
@@ -195,7 +217,9 @@ def create_app(path=None,payments=None,dev_token=None):
    try: db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)',(who,idem,fingerprint,payhash,obj,'pending',None,None))
    except sqlite3.IntegrityError: fail(409,'Payment already reserved')
    db.execute('INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?,?)',(obj,who,op,s['mode'],json.dumps(payload),expires,at,cap,0,'pending',now))
-   if use_credit and not credits.debit(db,who,s['price_microusdc'],obj): fail(402,'Insufficient service credits')
+   if use_credit:
+    accounts_portal.debit_budget(db,r,s['price_microusdc'])
+    if not credits.debit(db,who,s['price_microusdc'],obj): fail(402,'Insufficient service credits')
    if req: settlement_journal.reserve(db,obj,'service',req,payhash)
   settlement=None
   if not bypass and not use_credit:
@@ -325,6 +349,7 @@ def create_app(path=None,payments=None,dev_token=None):
   if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC in service credits or direct REST x402. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items()]+followups})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
+   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']=='read' and name not in ('innernet_list_services','innernet_credit_balance','innernet_read_object','innernet_get_workflow','innernet_resolve_identity','innernet_get_custody_share','innernet_get_webhook_events'): return err(-32602,'Read-only key')
    if not isinstance(args,dict): return err(-32602,'Arguments must be an object')
    args=dict(args)
    if 'idempotency_key' in args: r.state.idem=args.pop('idempotency_key')
@@ -366,5 +391,6 @@ def create_app(path=None,payments=None,dev_token=None):
  import a2a_gateway
  a2a_gateway.install(app,origin,OPS,schema,process,owner,credit_status)
  operations.install(app,db,lock,root,owner)
+ accounts_portal.install(app,db,lock)
  app.add_middleware(guard.Guard,max_body=MAX_BODY)
  return app

@@ -27,6 +27,12 @@ export class Innernet {
  async creditBalance(){return this.result(await this.request('/v1/credits'));}
  async agentCard(){return this.result(await this.request('/.well-known/agent-card.json'));}
  async a2aCall(op,body,idempotencyKey){const msg={jsonrpc:'2.0',id:c.randomUUID(),method:'message/send',params:{message:{kind:'message',role:'user',messageId:c.randomUUID(),parts:[{kind:'data',data:{operation:op,arguments:body,idempotency_key:idempotencyKey}}]}}};const result=await this.result(await this.request('/a2a','POST',msg));if(result.error)throw Error(result.error.message);return result.result.parts[0].data;}
+ async accountProfile(){return this.result(await this.request('/v1/accounts/me'));}
+ async createAgent(label){return this.result(await this.request('/v1/accounts/agents','POST',{label}));}
+ async issueAgentKey(id,scope,budgetMicrousdc=0){return this.result(await this.request('/v1/accounts/agents/'+encodeURIComponent(id)+'/keys','POST',{scope,budget_microusdc:budgetMicrousdc}));}
+ async revokeAgentKey(id,key){return this.result(await this.request('/v1/accounts/agents/'+encodeURIComponent(id)+'/keys/'+encodeURIComponent(key),'DELETE'));}
+ async a2aV1Card(){return this.result(await this.request('/a2a/v1/agent-card.json'));}
+ async a2aV1Call(op,body,idempotencyKey){const msg={jsonrpc:'2.0',id:c.randomUUID(),method:'SendMessage',params:{message:{role:'ROLE_USER',messageId:c.randomUUID(),parts:[{data:{operation:op,arguments:body,idempotency_key:idempotencyKey},mediaType:'application/json'}]}}};const result=await this.result(await this.request('/a2a/v1','POST',msg,{'A2A-Version':'1.0'}));if(result.error)throw Error(result.error.message);return result.result.message.parts[0].data;}
  async readiness(){return this.result(await this.request('/v1/payment-readiness'));}
  async requestStatus(id){return this.result(await this.request('/v1/requests/'+encodeURIComponent(id)));}
  async purchaseStatus(id){return this.result(await this.request('/v1/delivery/'+encodeURIComponent(id)+'/purchase-status'));}

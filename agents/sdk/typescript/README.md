@@ -13,3 +13,6 @@ Use `localWalletSigner({evmPrivateKey,solanaPrivateKey})`, `x402Signer(client)`,
 
 ## Credit history (v0.7.0)
 `await client.creditHistory(50, 0)` returns newest-first owner-scoped ledger entries and a `next_cursor`; pass that cursor as the second argument to continue. Do not count top-ups and usage twice as revenue.
+
+## 1.0 release candidate
+Account management: `accountProfile`, `createAgent`, `issueAgentKey`, `revokeAgentKey` with a separate account recovery credential. Write keys use credit billing and an enforced lifetime creation budget. Funding keys are separate; `fundCredits` requires a local wallet signer and explicit treasury allowlist. See `agents/RELEASE_1_0.md`. `a2aV1Call` and `a2aV1Card` add the synchronous 1.0 binding without replacing legacy v0.3. No live settlement or full external conformance certification.

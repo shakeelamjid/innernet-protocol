@@ -2,7 +2,7 @@ FROM python:3.12-slim
 WORKDIR /app
 COPY agents/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt && groupadd -g 10002 agents && useradd -u 10002 -g 10002 --no-create-home agents && mkdir /data && chown agents:agents /data && chmod 700 /data
-COPY agents/*.py agents/catalog.json ./
+COPY agents/*.py agents/catalog.json agents/console.html agents/console.js agents/console.css ./
 USER 10002:10002
 ENV AGENT_DATA=/data PYTHONUNBUFFERED=1
 EXPOSE 8080

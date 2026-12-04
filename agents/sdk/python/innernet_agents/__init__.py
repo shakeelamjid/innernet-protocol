@@ -78,6 +78,16 @@ class Innernet:
   result=self.http.post('/a2a',json=message).raise_for_status().json()
   if 'error' in result: raise RuntimeError(result['error']['message'])
   return result['result']['parts'][0]['data']
+ def account_profile(self): return self.http.get('/v1/accounts/me').raise_for_status().json()
+ def create_agent(self,label): return self.http.post('/v1/accounts/agents',json={'label':label}).raise_for_status().json()
+ def issue_agent_key(self,agent_id,scope,budget_microusdc=0): return self.http.post('/v1/accounts/agents/'+quote(agent_id,safe='')+'/keys',json={'scope':scope,'budget_microusdc':budget_microusdc}).raise_for_status().json()
+ def revoke_agent_key(self,agent_id,key_id): return self.http.delete('/v1/accounts/agents/'+quote(agent_id,safe='')+'/keys/'+quote(key_id,safe='')).raise_for_status().json()
+ def a2a_v1_card(self): return self.http.get('/a2a/v1/agent-card.json').raise_for_status().json()
+ def a2a_v1_call(self,op,body,*,idempotency_key):
+  message={'jsonrpc':'2.0','id':str(uuid.uuid4()),'method':'SendMessage','params':{'message':{'role':'ROLE_USER','messageId':str(uuid.uuid4()),'parts':[{'data':{'operation':op,'arguments':body,'idempotency_key':idempotency_key},'mediaType':'application/json'}]}}}
+  result=self.http.post('/a2a/v1',json=message,headers={'A2A-Version':'1.0'}).raise_for_status().json()
+  if 'error' in result: raise RuntimeError(result['error']['message'])
+  return result['result']['message']['parts'][0]['data']
  def readiness(self): return self.http.get('/v1/payment-readiness').raise_for_status().json()
  def services(self): return self.http.get('/v1/services').raise_for_status().json()
  def call(self,op,body,*,idempotency_key):
