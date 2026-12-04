@@ -17,14 +17,47 @@ export async function localWalletSigner({evmPrivateKey,solanaPrivateKey}={}){
  if(!evmPrivateKey&&!solanaPrivateKey)throw Error('At least one local wallet required');return x402Signer(client);
 }
 export class Innernet {
- constructor({token,baseUrl='https://api.innernetcorp.com',signer,maxMicrousdc=10000,networks=[],treasuries={}}){const url=new URL(baseUrl);if(url.username||url.password||url.pathname!=='/'||url.search||url.hash||(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))))throw Error('HTTPS API origin required (HTTP loopback for tests only)');Object.assign(this,{token,baseUrl:baseUrl.replace(/\/$/,''),signer,maxMicrousdc,networks,treasuries});}
+ constructor({token,baseUrl='https://api.innernetcorp.com',signer,maxMicrousdc=10000,networks=[],treasuries={},billing='x402'}){const url=new URL(baseUrl);if(url.username||url.password||url.pathname!=='/'||url.search||url.hash||(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname))))throw Error('HTTPS API origin required (HTTP loopback for tests only)');if(!['x402','credit'].includes(billing))throw Error('Invalid billing mode');Object.assign(this,{billing,token,baseUrl:baseUrl.replace(/\/$/,''),signer,maxMicrousdc,networks,treasuries});}
  async request(path,method='GET',body,extra={}){return fetch(this.baseUrl+path,{method,redirect:'error',headers:{Authorization:'Bearer '+this.token,...(body===undefined?{}:{'Content-Type':'application/json'}),...extra},body:body===undefined?undefined:JSON.stringify(body),signal:AbortSignal.timeout(60000)});}
  async result(r){if(!r.ok)throw Error('INNERNET '+r.status+': '+await r.text());return r.json();}
+ async creditBalance(){return this.result(await this.request('/v1/credits'));}
+ async agentCard(){return this.result(await this.request('/.well-known/agent-card.json'));}
+ async a2aCall(op,body,idempotencyKey){const msg={jsonrpc:'2.0',id:c.randomUUID(),method:'message/send',params:{message:{kind:'message',role:'user',messageId:c.randomUUID(),parts:[{kind:'data',data:{operation:op,arguments:body,idempotency_key:idempotencyKey}}]}}};const result=await this.result(await this.request('/a2a','POST',msg));if(result.error)throw Error(result.error.message);return result.result.parts[0].data;}
  async readiness(){return this.result(await this.request('/v1/payment-readiness'));}
  async requestStatus(id){return this.result(await this.request('/v1/requests/'+encodeURIComponent(id)));}
  async purchaseStatus(id){return this.result(await this.request('/v1/delivery/'+encodeURIComponent(id)+'/purchase-status'));}
  async services(){return this.result(await this.request('/v1/services'));}
- async call(op,body,idempotencyKey){if(!/^[a-z_]+$/.test(op)||!idempotencyKey)throw Error('Operation and idempotency key required');const headers={'Idempotency-Key':idempotencyKey};let r=await this.request('/v1/'+op,'POST',body,headers);if(r.status===402&&r.headers.has('payment-required')){const q=JSON.parse(bytes(r.headers.get('payment-required')).toString());checkQuote(q,this.baseUrl+'/v1/'+op);const opts=q.accepts.filter(a=>allowed(a,this.maxMicrousdc,this.networks,this.treasuries));if(!opts.length||!this.signer)throw Error('No authorized wallet payment option');const p=await this.signer({...q,accepts:opts});if(!opts.some(a=>canonical(a)===canonical(p.accepted))||canonical(p.resource)!==canonical(q.resource))throw Error('Unauthorized payment selection');headers['PAYMENT-SIGNATURE']=b64(JSON.stringify(p));r=await this.request('/v1/'+op,'POST',body,headers);}return this.result(r);}
+ async call(op,body,idempotencyKey){if(!/^[a-z_]+$/.test(op)||!idempotencyKey)throw Error('Operation and idempotency key required');const headers={'Idempotency-Key':idempotencyKey,'X-INNERNET-BILLING':this.billing};let r=await this.request('/v1/'+op,'POST',body,headers);if(r.status===402&&r.headers.has('payment-required')){const q=JSON.parse(bytes(r.headers.get('payment-required')).toString());checkQuote(q,this.baseUrl+'/v1/'+op);const opts=q.accepts.filter(a=>allowed(a,this.maxMicrousdc,this.networks,this.treasuries));if(!opts.length||!this.signer)throw Error('No authorized wallet payment option');const p=await this.signer({...q,accepts:opts});if(!opts.some(a=>canonical(a)===canonical(p.accepted))||canonical(p.resource)!==canonical(q.resource))throw Error('Unauthorized payment selection');headers['PAYMENT-SIGNATURE']=b64(JSON.stringify(p));r=await this.request('/v1/'+op,'POST',body,headers);}return this.result(r);}
+ async storeEncryptedObject(body,idempotencyKey){return this.call('store_encrypted_object',body,idempotencyKey);}
+ async storeAgentMemory(body,idempotencyKey){return this.call('store_agent_memory',body,idempotencyKey);}
+ async saveAgentState(body,idempotencyKey){return this.call('save_agent_state',body,idempotencyKey);}
+ async saveAgentCheckpoint(body,idempotencyKey){return this.call('save_agent_checkpoint',body,idempotencyKey);}
+ async createAgentWorkspace(body,idempotencyKey){return this.call('create_agent_workspace',body,idempotencyKey);}
+ async sendEncryptedFile(body,idempotencyKey){return this.call('send_encrypted_file',body,idempotencyKey);}
+ async sendEncryptedMessage(body,idempotencyKey){return this.call('send_encrypted_message',body,idempotencyKey);}
+ async createAgentMailbox(body,idempotencyKey){return this.call('create_agent_mailbox',body,idempotencyKey);}
+ async delegateAgentTask(body,idempotencyKey){return this.call('delegate_agent_task',body,idempotencyKey);}
+ async transferAgentContext(body,idempotencyKey){return this.call('transfer_agent_context',body,idempotencyKey);}
+ async sendOneTimeSecret(body,idempotencyKey){return this.call('send_one_time_secret',body,idempotencyKey);}
+ async storeEncryptedSecret(body,idempotencyKey){return this.call('store_encrypted_secret',body,idempotencyKey);}
+ async grantTemporaryAccess(body,idempotencyKey){return this.call('grant_temporary_access',body,idempotencyKey);}
+ async createMultiPartyCustody(body,idempotencyKey){return this.call('create_multi_party_custody',body,idempotencyKey);}
+ async registerAgentIdentity(body,idempotencyKey){return this.call('register_agent_identity',body,idempotencyKey);}
+ async requestHumanApproval(body,idempotencyKey){return this.call('request_human_approval',body,idempotencyKey);}
+ async requestMultiPartyApproval(body,idempotencyKey){return this.call('request_multi_party_approval',body,idempotencyKey);}
+ async createDataCollection(body,idempotencyKey){return this.call('create_data_collection',body,idempotencyKey);}
+ async requestDocumentUpload(body,idempotencyKey){return this.call('request_document_upload',body,idempotencyKey);}
+ async requestDocumentSignature(body,idempotencyKey){return this.call('request_document_signature',body,idempotencyKey);}
+ async createTimestampProof(body,idempotencyKey){return this.call('create_timestamp_proof',body,idempotencyKey);}
+ async createIntegrityRecord(body,idempotencyKey){return this.call('create_integrity_record',body,idempotencyKey);}
+ async createSignedReceipt(body,idempotencyKey){return this.call('create_signed_receipt',body,idempotencyKey);}
+ async recordAgentAction(body,idempotencyKey){return this.call('record_agent_action',body,idempotencyKey);}
+ async createConditionalEscrow(body,idempotencyKey){return this.call('create_conditional_escrow',body,idempotencyKey);}
+ async scheduleDataRelease(body,idempotencyKey){return this.call('schedule_data_release',body,idempotencyKey);}
+ async createCheckInDeadline(body,idempotencyKey){return this.call('create_check_in_deadline',body,idempotencyKey);}
+ async createPaidDelivery(body,idempotencyKey){return this.call('create_paid_delivery',body,idempotencyKey);}
+ async createSealedBidding(body,idempotencyKey){return this.call('create_sealed_bidding',body,idempotencyKey);}
+ async registerPersistentWebhook(body,idempotencyKey){return this.call('register_persistent_webhook',body,idempotencyKey);}
  async read(id){return this.result(await this.request('/v1/objects/'+encodeURIComponent(id)));}
  async latest(kind,namespace,key){return this.result(await this.request('/v1/latest/'+[kind,namespace,key].map(encodeURIComponent).join('/')));}
  async revoke(id){return this.result(await this.request('/v1/objects/'+encodeURIComponent(id),'DELETE'));}

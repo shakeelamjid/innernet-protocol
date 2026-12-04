@@ -8,13 +8,13 @@ def main():
   mod,name=os.environ['INNERNET_SIGNER'].split(':',1); signer=getattr(importlib.import_module(mod),name)
  elif os.getenv('INNERNET_EVM_PRIVATE_KEY') or os.getenv('INNERNET_SOLANA_PRIVATE_KEY'):
   signer=local_wallet_signer(evm_private_key=os.getenv('INNERNET_EVM_PRIVATE_KEY'),solana_private_key=os.getenv('INNERNET_SOLANA_PRIVATE_KEY'))
- c=Innernet(os.environ['INNERNET_TOKEN'],base_url=os.getenv('INNERNET_API','https://api.innernetcorp.com'),signer=signer,max_microusdc=int(os.getenv('INNERNET_MAX_MICROUSDC','10000')),networks=json.loads(os.getenv('INNERNET_NETWORKS','[]')),treasuries=json.loads(os.getenv('INNERNET_TREASURIES','{}')))
+ c=Innernet(os.environ['INNERNET_TOKEN'],base_url=os.getenv('INNERNET_API','https://api.innernetcorp.com'),signer=signer,max_microusdc=int(os.getenv('INNERNET_MAX_MICROUSDC','10000')),networks=json.loads(os.getenv('INNERNET_NETWORKS','[]')),treasuries=json.loads(os.getenv('INNERNET_TREASURIES','{}')),billing=os.getenv('INNERNET_BILLING','x402'))
  for line in sys.stdin:
   ident=None
   try:
    m=json.loads(line); ident=m.get('id'); method=m.get('method'); p=m.get('params',{})
    if 'id' not in m: continue
-   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.4.0'}}
+   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.5.0'}}
    elif method=='ping': result={}
    elif method=='tools/list':
     result={'tools':[]}
@@ -24,11 +24,14 @@ def main():
      result['tools'].append({'name':'innernet_'+s['operation'],'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC.','inputSchema':schema})
     for t in c.workflow_tools():
      if t['name']=='innernet_workflow_action':
-      t['inputSchema']['properties']['idempotency_key']={'type':'string'}; t['inputSchema']['required'].append('idempotency_key')
+      t['inputSchema']['properties']['idempotency_key']={'type':'string'}; 
+      if 'idempotency_key' not in t['inputSchema']['required']: t['inputSchema']['required'].append('idempotency_key')
      result['tools'].append(t)
    elif method=='tools/call':
     args=dict(p['arguments']); name=p['name']
-    if name=='innernet_get_workflow': out=c.workflow(args['id'])
+    if name=='innernet_credit_balance': out=c.credit_balance()
+    elif name=='innernet_read_object': out=c.read(args['id'])
+    elif name=='innernet_get_workflow': out=c.workflow(args['id'])
     elif name=='innernet_resolve_identity': out=c.resolve_identity(args['id'])
     elif name=='innernet_get_custody_share': out=c.custody_share(args['id'])
     elif name=='innernet_get_webhook_events': out=c.webhook_events(args['id'])

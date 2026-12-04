@@ -47,18 +47,27 @@ def verify_record(record,pinned_public_key):
 class PaymentRequired(Exception):
  def __init__(self,quote): self.quote=quote; super().__init__('Payment signer required')
 class Innernet:
- def __init__(self,token,base_url='https://api.innernetcorp.com',signer=None,max_microusdc=10000,networks=None,treasuries=None):
+ def __init__(self,token,base_url='https://api.innernetcorp.com',signer=None,max_microusdc=10000,networks=None,treasuries=None,billing="x402"):
   self.base_url=base_url.rstrip('/')
   parsed=urlsplit(self.base_url)
   if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment or not parsed.hostname or (parsed.scheme!='https' and not (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost','::1'))): raise ValueError('HTTPS API origin required (HTTP loopback allowed for local tests)')
+  if billing not in ('x402','credit'): raise ValueError('Invalid billing mode')
+  self.billing=billing
   self.http=httpx.Client(base_url=self.base_url,headers={'Authorization':'Bearer '+token},timeout=60,follow_redirects=False); self.signer=signer; self.max=max_microusdc; self.networks=set(networks or []); self.treasuries=treasuries or {}
  def request_status(self,idempotency_key): return self.http.get('/v1/requests/'+quote(idempotency_key,safe='')).raise_for_status().json()
  def purchase_status(self,object_id): return self.http.get('/v1/delivery/'+quote(object_id,safe='')+'/purchase-status').raise_for_status().json()
+ def credit_balance(self): return self.http.get('/v1/credits').raise_for_status().json()
+ def agent_card(self): return self.http.get('/.well-known/agent-card.json').raise_for_status().json()
+ def a2a_call(self,op,body,*,idempotency_key):
+  message={'jsonrpc':'2.0','id':str(uuid.uuid4()),'method':'message/send','params':{'message':{'kind':'message','role':'user','messageId':str(uuid.uuid4()),'parts':[{'kind':'data','data':{'operation':op,'arguments':body,'idempotency_key':idempotency_key}}]}}}
+  result=self.http.post('/a2a',json=message).raise_for_status().json()
+  if 'error' in result: raise RuntimeError(result['error']['message'])
+  return result['result']['parts'][0]['data']
  def readiness(self): return self.http.get('/v1/payment-readiness').raise_for_status().json()
  def services(self): return self.http.get('/v1/services').raise_for_status().json()
  def call(self,op,body,*,idempotency_key):
   if not op.isidentifier(): raise ValueError('Invalid operation')
-  h={'Idempotency-Key':idempotency_key}; path='/v1/'+op; r=self.http.post(path,json=body,headers=h)
+  h={'Idempotency-Key':idempotency_key,'X-INNERNET-BILLING':self.billing}; path='/v1/'+op; r=self.http.post(path,json=body,headers=h)
   if r.status_code==402 and 'payment-required' in r.headers:
    q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if allowed_option(a,self.max,self.networks,self.treasuries)]
    if q.get('x402Version')!=2 or q.get('resource',{}).get('url')!=self.base_url+path: raise ValueError('Untrusted quote resource')
@@ -91,6 +100,36 @@ class Innernet:
    if payment.get('accepted') not in options or payment.get('resource')!=q['resource']: raise ValueError('Unauthorized seller payment')
    h['PAYMENT-SIGNATURE']=base64.b64encode(json.dumps(payment).encode()).decode(); r=self.http.post(path,json={},headers=h)
   return r.raise_for_status().json()
+ def store_encrypted_object(self,body,*,idempotency_key): return self.call('store_encrypted_object',body,idempotency_key=idempotency_key)
+ def store_agent_memory(self,body,*,idempotency_key): return self.call('store_agent_memory',body,idempotency_key=idempotency_key)
+ def save_agent_state(self,body,*,idempotency_key): return self.call('save_agent_state',body,idempotency_key=idempotency_key)
+ def save_agent_checkpoint(self,body,*,idempotency_key): return self.call('save_agent_checkpoint',body,idempotency_key=idempotency_key)
+ def create_agent_workspace(self,body,*,idempotency_key): return self.call('create_agent_workspace',body,idempotency_key=idempotency_key)
+ def send_encrypted_file(self,body,*,idempotency_key): return self.call('send_encrypted_file',body,idempotency_key=idempotency_key)
+ def send_encrypted_message(self,body,*,idempotency_key): return self.call('send_encrypted_message',body,idempotency_key=idempotency_key)
+ def create_agent_mailbox(self,body,*,idempotency_key): return self.call('create_agent_mailbox',body,idempotency_key=idempotency_key)
+ def delegate_agent_task(self,body,*,idempotency_key): return self.call('delegate_agent_task',body,idempotency_key=idempotency_key)
+ def transfer_agent_context(self,body,*,idempotency_key): return self.call('transfer_agent_context',body,idempotency_key=idempotency_key)
+ def send_one_time_secret(self,body,*,idempotency_key): return self.call('send_one_time_secret',body,idempotency_key=idempotency_key)
+ def store_encrypted_secret(self,body,*,idempotency_key): return self.call('store_encrypted_secret',body,idempotency_key=idempotency_key)
+ def grant_temporary_access(self,body,*,idempotency_key): return self.call('grant_temporary_access',body,idempotency_key=idempotency_key)
+ def create_multi_party_custody(self,body,*,idempotency_key): return self.call('create_multi_party_custody',body,idempotency_key=idempotency_key)
+ def register_agent_identity(self,body,*,idempotency_key): return self.call('register_agent_identity',body,idempotency_key=idempotency_key)
+ def request_human_approval(self,body,*,idempotency_key): return self.call('request_human_approval',body,idempotency_key=idempotency_key)
+ def request_multi_party_approval(self,body,*,idempotency_key): return self.call('request_multi_party_approval',body,idempotency_key=idempotency_key)
+ def create_data_collection(self,body,*,idempotency_key): return self.call('create_data_collection',body,idempotency_key=idempotency_key)
+ def request_document_upload(self,body,*,idempotency_key): return self.call('request_document_upload',body,idempotency_key=idempotency_key)
+ def request_document_signature(self,body,*,idempotency_key): return self.call('request_document_signature',body,idempotency_key=idempotency_key)
+ def create_timestamp_proof(self,body,*,idempotency_key): return self.call('create_timestamp_proof',body,idempotency_key=idempotency_key)
+ def create_integrity_record(self,body,*,idempotency_key): return self.call('create_integrity_record',body,idempotency_key=idempotency_key)
+ def create_signed_receipt(self,body,*,idempotency_key): return self.call('create_signed_receipt',body,idempotency_key=idempotency_key)
+ def record_agent_action(self,body,*,idempotency_key): return self.call('record_agent_action',body,idempotency_key=idempotency_key)
+ def create_conditional_escrow(self,body,*,idempotency_key): return self.call('create_conditional_escrow',body,idempotency_key=idempotency_key)
+ def schedule_data_release(self,body,*,idempotency_key): return self.call('schedule_data_release',body,idempotency_key=idempotency_key)
+ def create_check_in_deadline(self,body,*,idempotency_key): return self.call('create_check_in_deadline',body,idempotency_key=idempotency_key)
+ def create_paid_delivery(self,body,*,idempotency_key): return self.call('create_paid_delivery',body,idempotency_key=idempotency_key)
+ def create_sealed_bidding(self,body,*,idempotency_key): return self.call('create_sealed_bidding',body,idempotency_key=idempotency_key)
+ def register_persistent_webhook(self,body,*,idempotency_key): return self.call('register_persistent_webhook',body,idempotency_key=idempotency_key)
  def close(self): self.http.close()
 
 # Optional vetted threshold primitive, installed with innernet-agent-sdk[custody].

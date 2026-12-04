@@ -16,3 +16,6 @@ Example local MCP config (replace paths, use secret injection instead of inline 
 The empty treasury map intentionally rejects all payments until a verified destination is configured. No real submissions have been made.
 
 Version 0.4 adds wallet adapters and payment status; see ../PAYMENTS.md. No external package or directory publication has been performed.
+
+## 0.5.0 update
+Supersedes the earlier planned-interface statements above: remote OAuth resource-server validation, explicit operator-funded credits, A2A v0.3 synchronous subset, Bazaar quote metadata, draft registry manifest, explicit SDK methods, CLI and opt-in framework adapters are now included. See INTEGRATIONS.md and ../INTEROP.md. Publication and live conformance remain pending.

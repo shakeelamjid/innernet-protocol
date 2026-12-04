@@ -108,7 +108,7 @@ def install(app,db,lock,*,owner,text,LABEL,fail,ciphertext,signed,canon,sha,fetc
    row,p,isowner=load(obj,actor); return display(row,p,events(obj),isowner,actor)
  @app.post('/v1/workflows/{obj}/actions/{action}')
  def act(obj:str,action:str,b:dict,r:Request):
-  actor=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL)
+  actor=owner(r); idem=text(getattr(r.state,'idem',None) or r.headers.get('idempotency-key',''),LABEL)
   with lock,db:
    row,p,isowner=load(obj,actor); mode=row['mode']; ev=events(obj); now=int(time.time()); status=state(row,p,ev)
    old=next((e for e in ev if e['actor']==actor and e['idem']==idem),None)

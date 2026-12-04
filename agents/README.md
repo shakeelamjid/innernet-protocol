@@ -36,3 +36,6 @@ Production SDK supports optional official x402 wallet adapters and the existing 
 
 ## Tests
 `cd agents && python -m pytest -q tests/test_agents.py` with pytest installed. Fake facilitator simulates Base/Solana verification/settlement. No claim of real chain execution. Run legacy full test suite and staging smoke test before turning off legacy gateway. Docker image build and Coolify deployment must be verified on host. Review official specs: https://github.com/x402-foundation/x402/blob/main/specs/x402-specification-v2.md ; https://solana.com/developers/docs/tools/x402-facilitator ; https://www.circle.com/usdc .
+
+## Interoperability 0.5.0
+See INTEROP.md and distribution/INTEGRATIONS.md for OAuth resource-server configuration, operator-funded credits, synchronous A2A v0.3, Bazaar metadata, SDK methods, CLI, and registry templates. Staging only; live payments and external conformance remain pending.

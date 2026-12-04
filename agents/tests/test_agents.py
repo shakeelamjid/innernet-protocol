@@ -61,7 +61,7 @@ def test_uncertain_settlement(tmp_path):
  f=Fake(); f.fail=True; c=TestClient(create_app(tmp_path,f,'')); h,r=paid(c,'uncertain'); assert r.status_code==503
  assert c.post('/v1/store_encrypted_object',json=BODY,headers=h).status_code==409; assert f.settles==1
 def test_mcp(dev):
- r=dev.post('/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/list'}); assert r.status_code==200; assert len(r.json()['result']['tools'])==36
+ r=dev.post('/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/list'}); assert r.status_code==200; assert len(r.json()['result']['tools'])==38
  r=dev.post('/mcp',json={'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'innernet_store_encrypted_object','arguments':BODY}},headers=hdr()); assert not r.json()['result'].get('isError'),r.text
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey

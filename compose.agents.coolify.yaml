@@ -4,6 +4,9 @@ services:
       context: .
       dockerfile: agents/Dockerfile
     environment:
+      AGENT_OAUTH_ISSUER: ${AGENT_OAUTH_ISSUER:-}
+      AGENT_OAUTH_JWKS_URL: ${AGENT_OAUTH_JWKS_URL:-}
+      AGENT_OAUTH_AUDIENCE: ${AGENT_OAUTH_AUDIENCE:-https://api.innernetcorp.com/mcp}
       AGENT_PUBLIC_URL: ${AGENT_PUBLIC_URL:-https://api.innernetcorp.com}
       AGENT_PAYMENTS_ENABLED: ${AGENT_PAYMENTS_ENABLED:-false}
       AGENT_TREASURIES_JSON: ${AGENT_TREASURIES_JSON:-}

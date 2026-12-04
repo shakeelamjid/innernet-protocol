@@ -9,6 +9,7 @@ from payments import Payments, b64, unb64
 import workflows
 import extras
 import settlement_journal
+import access, credits, discovery as discovery_meta
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -19,7 +20,8 @@ def fail(n,msg): raise HTTPException(n,msg)
 def token(s):
  if not isinstance(s,str) or not TOKEN.fullmatch(s): fail(401,'A random 32-byte base64url bearer token is required')
  return sha(s.encode())
-def owner(r): return token(r.headers.get('authorization','').removeprefix('Bearer '))
+def owner(r): return getattr(r.state,'oauth_owner',None) or token(r.headers.get('authorization','').removeprefix('Bearer '))
+def idem_for(r): return getattr(r.state,'idem',None) or r.headers.get('idempotency-key','')
 def integer(v,lo,hi):
  if type(v) is not int or not lo<=v<=hi: fail(422,'Invalid integer range')
  return v
@@ -53,6 +55,8 @@ def create_app(path=None,payments=None,dev_token=None):
  workflows.configure(db)
  extras.configure(db)
  settlement_journal.configure(db)
+ credits.configure(db)
+ oauth=access.OAuth(origin)
  sellers,hooks=extras.config()
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
  def signed(data): return {'record':data,'signature':base64.b64encode(key.sign(canon(data))).decode(),'public_key':public,'algorithm':'Ed25519'}
@@ -99,12 +103,26 @@ def create_app(path=None,payments=None,dev_token=None):
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
  @app.middleware('http')
  async def limits(r,call_next):
-  if r.url.path=='/mcp' and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
+  if r.url.path in ('/mcp','/a2a') and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
   if r.method=='POST':
    size=r.headers.get('content-length')
    if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
    if int(size)>MAX_BODY: return JSONResponse({'detail':'Body too large'},413)
+  if oauth.client and r.url.path=='/mcp':
+   raw=r.headers.get('authorization','').removeprefix('Bearer ')
+   try: r.state.oauth_owner,r.state.scopes=await __import__('starlette.concurrency',fromlist=['run_in_threadpool']).run_in_threadpool(oauth.verify,raw)
+   except HTTPException as e:
+    return JSONResponse({'detail':e.detail},e.status_code,headers={'WWW-Authenticate':'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp"'})
+   r.state.use_credit=True
   res=await call_next(r); res.headers['Cache-Control']='no-store'; res.headers['X-Content-Type-Options']='nosniff'; return res
+ @app.get('/.well-known/oauth-protected-resource/mcp')
+ def oauth_metadata():
+  if not oauth.client: fail(404,'External OAuth not configured')
+  return oauth.metadata()
+ @app.get('/v1/credits')
+ def credit_status(r:Request):
+  who=owner(r)
+  with lock: return {'owner':who,'balance_microusdc':credits.balance(db,who),'type':'operator-funded service allowance'}
  @app.get('/healthz')
  def health(): return {'ok':True,'version':CAT['version'],'test_mode':bool(devhash)}
  @app.get('/v1/services')
@@ -117,7 +135,9 @@ def create_app(path=None,payments=None,dev_token=None):
   with lock:
    row=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
    if not row: fail(404,'Request not found')
-   return settlement_journal.status(db,row['object_id'],row['status'],row['result'])
+   result=settlement_journal.status(db,row['object_id'],row['status'],row['result'])
+   if credits.charged(db,row['object_id'],who): result.update(payment_status='credit_charged',retry_same_request=True)
+   return result
  @app.get('/v1/payment-readiness')
  def readiness():
   if not isinstance(pay,Payments): return {'mode':'test','networks':[]}
@@ -127,27 +147,32 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/.well-known/x402')
  def discovery(): return {'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in OPS.values()],'catalog':origin+'/v1/services','openapi':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'}}
  def process(op,b,r):
-  s=OPS[op]; who=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
+  s=OPS[op]; who=owner(r); idem=text(idem_for(r),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
+  use_credit=bool(getattr(r.state,'use_credit',False) or r.headers.get('x-innernet-billing')=='credit') and not bypass
+  if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
   with lock:
    old=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
    if old:
     if old['fingerprint']!=fingerprint: fail(409,'Idempotency key reused with different request')
     if old['status']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))} if old['settlement'] else {})
+    if credits.charged(db,old['object_id'],who): return finish(who,idem,None,None)
     recorded=settlement_journal.get(db,old['object_id'])
     if recorded and recorded['state']=='confirmed': return finish(who,idem,json.loads(recorded['settlement']),json.loads(recorded['requirements']))
     fail(409,'Request pending or settlement uncertain; check request status, do not use a new key.')
   payload,expires,at,cap=prepare(s,b,who)
   sig=r.headers.get('payment-signature'); p=req=None
-  if not bypass:
+  if use_credit and sig: fail(400,'Choose credit or x402, not both')
+  if not bypass and not use_credit:
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
-   required={'x402Version':2,'resource':{'url':origin+s['path'],'description':s['description'],'mimeType':'application/json'},'accepts':accepts}
+   required=discovery_meta.quote(origin,s,accepts,schema(s))
    if not sig: return JSONResponse(required,402,headers={'PAYMENT-REQUIRED':b64(required)})
    if len(sig)>65536: fail(400,'Payment header too large')
    try:
     p=unb64(sig); req=next(a for a in accepts if a==p['accepted'])
     if p['x402Version']!=2 or p['resource']['url']!=required['resource']['url'] or not isinstance(p['payload'],dict): raise ValueError('Invalid payment')
    except (ValueError,KeyError,StopIteration,TypeError,AttributeError,AssertionError): fail(402,'Payment does not match the current quote')
+   p['extensions']=required['extensions']
    try: verified=pay.verify(p,req)
    except Exception: fail(503,'Payment verification unavailable')
    if verified.get('isValid') is not True: fail(402,'Payment verification failed')
@@ -168,9 +193,10 @@ def create_app(path=None,payments=None,dev_token=None):
    try: db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)',(who,idem,fingerprint,payhash,obj,'pending',None,None))
    except sqlite3.IntegrityError: fail(409,'Payment already reserved')
    db.execute('INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?,?)',(obj,who,op,s['mode'],json.dumps(payload),expires,at,cap,0,'pending',now))
+   if use_credit and not credits.debit(db,who,s['price_microusdc'],obj): fail(402,'Insufficient service credits')
    if req: settlement_journal.reserve(db,obj,'service',req,payhash)
   settlement=None
-  if not bypass:
+  if not bypass and not use_credit:
    try: settlement=pay.settle(p,req)
    except Exception:
     with lock,db: settlement_journal.uncertain(db,obj)
@@ -208,7 +234,8 @@ def create_app(path=None,payments=None,dev_token=None):
     if s['mode']=='audit':
      prev=db.execute("SELECT body FROM objects WHERE owner=? AND mode='audit' AND state='active' ORDER BY rowid DESC LIMIT 1",(who,)).fetchone(); record['previous']=sha(canon(json.loads(prev['body']))) if prev else None
     payload=signed(record); result['proof']=payload
-   result['receipt']=signed({'id':obj,'operation':op,'request_sha256':fingerprint,'issued_at':int(time.time()),'amount_microusdc':0 if bypass else s['price_microusdc'],'network':req['network'] if req else 'test','transaction':settlement['transaction'] if settlement else None})
+   credit_amount=credits.charged(db,obj,who)
+   result['receipt']=signed({'id':obj,'operation':op,'request_sha256':fingerprint,'issued_at':int(time.time()),'amount_microusdc':credit_amount if credit_amount else (0 if bypass else s['price_microusdc']),'network':req['network'] if req else ('service-credit' if credit_amount else 'test'),'transaction':settlement['transaction'] if settlement else None})
    db.execute("UPDATE objects SET state='active',body=? WHERE id=?",(json.dumps(payload),obj)); db.execute("UPDATE requests SET status='done',settlement=?,result=? WHERE owner=? AND idem=?",(json.dumps(settlement) if settlement else None,json.dumps(result),who,idem))
    if settlement: settlement_journal.applied(db,obj)
   return JSONResponse(result,headers={'PAYMENT-RESPONSE':b64(settlement)} if settlement else {})
@@ -219,7 +246,7 @@ def create_app(path=None,payments=None,dev_token=None):
   def quote():
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
-   q={'x402Version':2,'resource':{'url':origin+s['path'],'description':s['description'],'mimeType':'application/json'},'accepts':accepts}
+   q=discovery_meta.quote(origin,s,accepts,schema(s))
    return JSONResponse(q,402,headers={'PAYMENT-REQUIRED':b64(q)})
   return quote
  for op,s in OPS.items(): app.add_api_route(s['path'],quote_route(s),methods=['GET'],include_in_schema=False)
@@ -271,10 +298,16 @@ def create_app(path=None,payments=None,dev_token=None):
     if not row: fail(404,'Unavailable')
    if row['mode']=='once': db.execute('UPDATE objects SET used=1 WHERE id=?',(obj,))
    return view(row)
- followups=[{'name':'innernet_get_workflow','description':'Read an authorized workflow and its visible events. Use your configured owner or participant capability.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_resolve_identity','description':'Resolve a self-asserted Ed25519 agent identity by ID; not real-world identity verification.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_workflow_action','description':'Append encrypted data, close a collection, accept or complete a task, or extend an armed check-in. Approval and signature actions are excluded; use explicit authorized interfaces.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'},'action':{'enum':['append','close','accept','complete','check_in']},'body':{'type':'object'}},'required':['id','action','body'],'additionalProperties':False}}]
+ followups=[{'name':'innernet_get_workflow','description':'Read an authorized workflow and its visible events. Use your configured owner or participant capability.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_resolve_identity','description':'Resolve a self-asserted Ed25519 agent identity by ID; not real-world identity verification.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_workflow_action','description':'Append encrypted data, close a collection, accept or complete a task, or extend an armed check-in. Approval and signature actions are excluded; use explicit authorized interfaces.','inputSchema':{'type':'object','properties':{'idempotency_key':{'type':'string'},'id':{'type':'string','pattern':'^[0-9a-f]{64}$'},'action':{'enum':['append','close','accept','complete','check_in']},'body':{'type':'object'}},'required':['id','action','body','idempotency_key'],'additionalProperties':False}}]
+ followups += [{'name':'innernet_credit_balance','description':'Read remaining operator-funded service allowance.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}}, {'name':'innernet_read_object','description':'Retrieve your encrypted object; decrypt locally.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}]
  followups += [{'name':'innernet_get_custody_share','description':'Retrieve only the encrypted key share assigned to the calling capability. Decrypt locally.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_get_webhook_events','description':'List delivery status for an owned webhook subscription.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}]
  @app.get('/v1/workflow-tools')
  def workflow_tools(): return {'tools':followups}
+ def mcp_schema(s):
+  base=schema(s)
+  base['properties']['idempotency_key']={'type':'string','description':'Unique stable request ID. Reuse for retry.','maxLength':96}
+  base['required'].append('idempotency_key')
+  return base
  @app.get('/mcp')
  def mcp_get(): return Response(status_code=405,headers={'Allow':'POST'})
  @app.post('/mcp')
@@ -282,22 +315,29 @@ def create_app(path=None,payments=None,dev_token=None):
   if body.get('jsonrpc')!='2.0': fail(400,'Invalid JSON-RPC')
   method=body.get('method'); ident=body.get('id'); params=body.get('params') or {}
   if 'id' not in body: return Response(status_code=202)
+  if not isinstance(params,dict): return {'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}}
   def ok(result): return {'jsonrpc':'2.0','id':ident,'result':result}
   def err(code,msg): return {'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
-  if method=='initialize': return ok({'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-services','version':CAT['version']}})
+  if method=='initialize': return ok({'protocolVersion':params.get('protocolVersion') if params.get('protocolVersion') in ('2025-03-26','2025-06-18','2025-11-25') else '2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-services','version':CAT['version']}})
   if method=='ping': return ok({})
-  if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Requires bearer and x402 payment (or operator test grant).','inputSchema':schema(s)} for op,s in OPS.items()]+followups})
+  if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC in service credits or direct REST x402. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items()]+followups})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
+   if not isinstance(args,dict): return err(-32602,'Arguments must be an object')
+   args=dict(args)
+   if 'idempotency_key' in args: r.state.idem=args.pop('idempotency_key')
    if name=='innernet_list_services': result=catalog()
    elif name in {x['name'] for x in followups}:
     try:
-     obj=text(args.get('id'),HEX)
-     if name=='innernet_get_workflow': result=get_workflow(obj,r)
+     obj=text(args.get('id'),HEX) if name!='innernet_credit_balance' else None
+     if name=='innernet_credit_balance': result=credit_status(r)
+     elif name=='innernet_read_object': result=read(obj,r)
+     elif name=='innernet_get_workflow': result=get_workflow(obj,r)
      elif name=='innernet_resolve_identity': result=resolve_identity(obj)
      elif name=='innernet_get_custody_share': result=custody_share(obj,r)
      elif name=='innernet_get_webhook_events': result=webhook_status(obj,r)
      else:
+      if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
       if args.get('action') not in ('append','close','accept','complete','check_in') or not isinstance(args.get('body'),dict): fail(422,'Invalid or restricted workflow action')
       result=workflow_action(obj,args['action'],args['body'],r)
     except HTTPException as e: return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
@@ -309,4 +349,6 @@ def create_app(path=None,payments=None,dev_token=None):
    else: return err(-32602,'Unknown tool')
    return ok({'content':[{'type':'text','text':json.dumps(result)}]})
   return err(-32601,'Method not found')
+ import a2a_gateway
+ a2a_gateway.install(app,origin,OPS,schema,process,owner,credit_status)
  return app
