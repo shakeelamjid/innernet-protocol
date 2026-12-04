@@ -1,0 +1,15 @@
+# RC4 — Agentic administration UI correction
+
+Apply over RC3 in `innernet-protocol` only and redeploy the existing `innernet-registry` resource. No website update, environment edit, port, domain, new container or database migration. This is a UI-only patch; the agent API still identifies as RC3. The asset query version changes to avoid cached RC3 styles/scripts.
+
+The old page inherited the registry's `.fields` grid, compressing the entire form into narrow columns. The new page has an isolated stylesheet, four accessible tabs, readable facilitator feedback, decimal USDC prices, category grouping, search, and an apply bar. Prices are converted to exact integer micro-USDC for the unchanged API. Edits remain in memory across tabs; discard or refresh reloads saved settings. There is no persistent draft or local storage of credentials.
+
+## First activation (Base)
+1. Open `/registry/admin-agents` after signing into the existing Registry admin. Verify Overview reports Off and configuration applied.
+2. In Payments, check the inherited Base address against a wallet controlled by INNERNET. Leave other networks blank initially. Confirm ownership and click Test facilitator. A positive result verifies connectivity, not settlement.
+3. Select Restricted pilot; leave credit funding off for the initial test. In Services, retain Digital Timestamping at 0.005 USDC and unpaused. In Launch, keep registration off. Save and apply. The first pilot credential is issued automatically; do not rotate unless necessary. Save the credential securely and clear it from screen. Refresh until the applied revision is confirmed.
+4. Follow `agents/RELEASE_RC3.md` to install the RC2 wheel with wallet extras on a trusted local workstation, and run `agents/distribution/pilot_payment.py --network base --treasury YOUR_PUBLIC_BASE_ADDRESS --idempotency-key pilot-base-001`. Use a disposable funded wallet, confirm the exact payment, and never share private keys or bearer credentials. For an uncertain outcome, use `--status-only` with the same idempotency key; do not create a second payment. Wait for finalized evidence.
+5. After successful paid pilot and security review, select Public payments, confirm treasury ownership and public launch authorization, optionally enable funding and registration, then apply and refresh. The backend enforces finalized applied pilot evidence for every configured treasury. Do not add Solana or other chains until a controlled address and facilitator support are verified and each selected network has its own valid pilot evidence. The included pilot script supports Base and Solana only.
+
+## Verification
+Local Chromium rendering and interaction tests used mocked responses matching RC3's `/api/admin/agents/control` contract. Tested all 30 prices, category filtering, desktop/mobile widths, structured probe feedback, exact decimal conversion, treasury confirmation, pilot request payload, credential clearing and pending-save guard. JS syntax checked. Live admin session, server restart and real payments were not executed. Existing server-side launch safeguards are unchanged.
