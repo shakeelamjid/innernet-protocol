@@ -77,7 +77,7 @@ def create_app(path=None,payments=None,dev_token=None):
  live_activity.init(db)
  oauth=access.OAuth(origin)
  sellers,hooks=extras.config()
- app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.', servers=[{'url':origin}], docs_url=None if embedded else '/docs', redoc_url=None if embedded else '/redoc')
+ app=FastAPI(telemetry={"tracing": False, "metrics": False, "logs": False, "operation_spans": False, "auto_configure": False, "exclude": lambda scope: True}, title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.', servers=[{'url':origin}], docs_url=None if embedded else '/docs', redoc_url=None if embedded else '/redoc')
  if embedded:
   @app.get('/docs',include_in_schema=False)
   def embedded_docs():
@@ -125,6 +125,16 @@ def create_app(path=None,payments=None,dev_token=None):
    if mode in ('share','once','schedule'): field('capability_sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
    if mode=='schedule': field('release_at',{'type':'integer'})
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
+ def public_mode():
+  return not devhash and (policy or {}).get('mode','legacy') in ('legacy','public') and (not isinstance(pay,Payments) or pay.enabled)
+ def public_service(s):
+  # Operator-allowlisted seller/webhook operations are not general public offers.
+  return public_mode() and s['operation'] not in paused and s['mode'] not in ('paid_delivery','webhook')
+ def public_offers():
+  services=[s for s in OPS.values() if public_service(s)]
+  offers=available(1000) if services else []
+  return (services if offers else []),offers
+ paid_paths={s['path']:s for s in OPS.values()}
  @app.middleware('http')
  async def limits(r,call_next):
   if (r.url.path in ('/mcp','/a2a','/a2a/v1') or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))) and r.headers.get('origin') not in (None,browser_origin): return JSONResponse({'detail':'Origin not allowed'},403)
@@ -135,6 +145,15 @@ def create_app(path=None,payments=None,dev_token=None):
   raw=r.headers.get('authorization','').removeprefix('Bearer ')
   if (policy or {}).get('mode')=='pilot' and r.method=='POST' and (r.url.path in {s['path'] for s in OPS.values()} or r.url.path in ('/v1/credits/topups','/mcp/funding','/a2a','/a2a/v1','/mcp') or (r.url.path.startswith('/v1/delivery/') and r.url.path.endswith('/purchase'))):
    if not secrets.compare_digest(sha(raw.encode()),policy.get('pilot_sha256','')): return JSONResponse({'detail':'Restricted payment pilot'},403)
+  # An anonymous, unsigned POST is only a price inquiry. Never invoke
+  # process(), parse inputs, reserve storage, or settle a payment here.
+  if r.method=='POST' and r.url.path in paid_paths and not devhash and not any(h in r.headers for h in ('authorization','payment-signature','x-innernet-billing')) and public_mode():
+   s=paid_paths[r.url.path]
+   if not public_service(s):return JSONResponse({'detail':'Service not publicly offered'},503)
+   from starlette.concurrency import run_in_threadpool
+   try: res=await run_in_threadpool(quote_route(s),r)
+   except HTTPException as e:res=JSONResponse({'detail':e.detail},e.status_code)
+   res.headers['Cache-Control']='no-store'; res.headers['X-Content-Type-Options']='nosniff'; return res
   if raw.startswith('ink_'):
    try:
     with lock: k=accounts_portal.managed(db,raw)
@@ -185,8 +204,14 @@ def create_app(path=None,payments=None,dev_token=None):
   result=pay.readiness(); result['launch_mode']=(policy or {}).get('mode','legacy' if pay.enabled else 'off'); verified=(policy or {}).get('verified',{}); result['verified_networks']=list(verified); result['live_settlement_verified']=bool(result.get('available_networks')) and set(result['available_networks'])<=set(verified); return result
  @app.get('/v1/receipt-key')
  def receipt_key(): return {'algorithm':'Ed25519','public_key':public}
+ @app.get('/discovery/openapi.json',include_in_schema=False)
+ def paid_discovery_schema():
+  services,offers=public_offers()
+  return discovery_meta.paid_openapi(origin,CAT['version'],services,schema,offers,os.getenv('AGENT_CONTACT_EMAIL','').strip())
  @app.get('/.well-known/x402')
- def discovery(): return {'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in OPS.values() if s['operation'] not in paused and (not isinstance(pay,Payments) or not ((s['mode']=='paid_delivery' and not sellers) or (s['mode']=='webhook' and not hooks))) and ((policy or {}).get('mode','legacy') in ('legacy','public')) and (not isinstance(pay,Payments) or pay.enabled)],'catalog':origin+'/v1/services','openapi':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'}}
+ def discovery():
+  services,offers=public_offers()
+  return {'version':1,'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in services],'catalog':origin+'/v1/services','openapi':origin+'/discovery/openapi.json','api_reference':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'},'instructions':'Free quotes; generate and retain a private random 32-byte base64url bearer credential and stable idempotency key for paid execution.'}
  def process(op,b,r):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
   s=OPS[op]; who=owner(r)
@@ -300,6 +325,8 @@ def create_app(path=None,payments=None,dev_token=None):
   def quote(r:Request):
    live_activity.note(r,quote_microusdc=s['price_microusdc'],operation=s['operation'],billing='x402')
    if s['operation'] in paused: fail(503,'Service paused for new requests')
+   if (s['mode']=='paid_delivery' and not sellers) or (s['mode']=='webhook' and not hooks): fail(503,'Service configuration required')
+   if not r.headers.get('authorization') and not public_service(s): fail(403,'Service not publicly offered')
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
    q=discovery_meta.quote(origin,s,accepts,schema(s))

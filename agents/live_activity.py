@@ -9,8 +9,8 @@ LIMIT=50000
 DAYS=30
 LOG=logging.getLogger('innernet.activity')
 # Never persist raw request paths, query strings, bodies, headers, IPs or credentials.
-KNOWN={'/','/healthz','/v1/status','/v1/services','/v1/networks','/v1/payment-readiness','/openapi.json','/docs','/console','/mcp','/a2a','/a2a/v1','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/credits/topups','/mcp/funding','/v1/receipt-key','/v1/workflow-tools','/.well-known/agent-card.json','/a2a/v1/agent-card.json'}
-INQUIRIES={'/','/v1/services','/v1/networks','/v1/payment-readiness','/openapi.json','/docs','/console','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/.well-known/agent-card.json','/a2a/v1/agent-card.json','/v1/workflow-tools'}
+KNOWN={'/','/healthz','/v1/status','/v1/services','/v1/networks','/v1/payment-readiness','/openapi.json','/discovery/openapi.json','/docs','/console','/mcp','/a2a','/a2a/v1','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/credits/topups','/mcp/funding','/v1/receipt-key','/v1/workflow-tools','/.well-known/agent-card.json','/a2a/v1/agent-card.json'}
+INQUIRIES={'/','/v1/services','/v1/networks','/v1/payment-readiness','/openapi.json','/discovery/openapi.json','/docs','/console','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/.well-known/agent-card.json','/a2a/v1/agent-card.json','/v1/workflow-tools'}
 TX=re.compile(r'(?:0x[0-9a-fA-F]{64}|[1-9A-HJ-NP-Za-km-z]{64,100})\Z')
 ADDR=re.compile(r'(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\Z')
 

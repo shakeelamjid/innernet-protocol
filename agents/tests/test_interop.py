@@ -31,7 +31,10 @@ def test_credit_recovery(tmp_path,monkeypatch):
 def test_bazaar(tmp_path):
  c=TestClient(create_app(tmp_path,Fake(),''))
  for s in OPS.values():
-  r=c.get(s['path']); assert r.status_code==402
+  r=c.get(s['path'])
+  if s['mode'] in ('paid_delivery','webhook'):
+   assert r.status_code==503; continue
+  assert r.status_code==402
   ext=r.json()['extensions']['bazaar']; Draft202012Validator(ext['schema']).validate(ext['info']); assert ext['info']['input']['method']=='POST'
 
 def rpc(c,name,args,headers=None):
