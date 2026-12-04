@@ -1,3 +1,4 @@
+import live_activity
 """Explicit x402 purchase of non-transferable service credits. Single-worker DB lock."""
 import os, json, secrets, time
 from fastapi import Request
@@ -47,14 +48,16 @@ def install(app,db,lock,*,owner,fail,text,LABEL,canon,sha,signed,pay,available,o
  @app.post('/v1/credits/topups')
  @app.post('/mcp/funding')
  def topup(body:dict,r:Request):
-  who=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL)
+  who=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL); live_activity.correlate(r,who,idem,'fund_service_credits')
   if r.url.path=='/mcp/funding' and (not getattr(r.state,'oauth_owner',None) or 'agents:write' not in r.state.scopes): fail(403,'OAuth agents:write required')
   amount=body.get('amount_microusdc')
   if set(body)!={'amount_microusdc'} or type(amount) is not int or not MIN<=amount<=MAX: fail(422,'Funding amount must be 1–100 USDC in integer micro-USDC')
+  live_activity.note(r,quote_microusdc=amount,billing='x402',phase='validating')
   with lock:
    old=db.execute('SELECT * FROM credit_topups WHERE owner=? AND idem=?',(who,idem)).fetchone()
    if old:
     if old['amount']!=amount: fail(409,'Idempotency key reused with different amount')
+    live_activity.note(r,journal_id=old['id'],replay=1)
     return finish(old)
   if not enabled: fail(503,'Credit funding disabled')
   accepts=available(amount)
@@ -75,6 +78,7 @@ def install(app,db,lock,*,owner,fail,text,LABEL,canon,sha,signed,pay,available,o
    if db.execute('SELECT 1 FROM credit_topups WHERE (owner=? AND idem=?) OR payment=?',(who,idem,ph)).fetchone() or db.execute('SELECT 1 FROM requests WHERE payment=?',(ph,)).fetchone() or db.execute('SELECT 1 FROM delivery_purchases WHERE payment=?',(ph,)).fetchone(): fail(409,'Payment or request already reserved; retry original key')
    if db.execute('SELECT count(*) FROM credit_topups').fetchone()[0]>=100000: fail(429,'Funding ledger quota reached; contact operator')
    db.execute('INSERT INTO credit_topups VALUES(?,?,?,?,?,?,?)',(obj,who,idem,amount,ph,'pending',None)); journal.reserve(db,obj,'credit_topup',req,ph)
+  live_activity.note(r,journal_id=obj,phase='settling')
   try: settled=pay.settle(p,req)
   except Exception:
    with lock,db: journal.uncertain(db,obj)

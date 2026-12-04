@@ -12,7 +12,7 @@ MAX_BODY = 1500000
 MAX_INFLIGHT = 32
 REQUEST_HEADERS = {b'authorization', b'content-type', b'accept', b'origin', b'idempotency-key',
                    b'payment-signature', b'x-innernet-billing', b'a2a-version', b'mcp-protocol-version',
-                   b'mcp-session-id', b'last-event-id'}
+                   b'mcp-session-id', b'last-event-id', b'user-agent'}
 RESPONSE_HEADERS = {b'content-type', b'cache-control', b'content-security-policy', b'x-content-type-options',
                     b'referrer-policy', b'x-frame-options', b'www-authenticate', b'payment-required',
                     b'payment-response', b'allow', b'retry-after', b'mcp-session-id', b'mcp-protocol-version'}

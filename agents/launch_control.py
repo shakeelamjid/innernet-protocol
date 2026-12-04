@@ -75,7 +75,7 @@ def install(app,root,db,lock,ops,pay,policy):
  @app.get('/ops/control/live',include_in_schema=False)
  def live(r:Request):
   authorize(r)
-  return {**snapshot(Path(root)/'agents.db',ops),'active':state(),'configured_networks':list((policy or {}).get('treasuries',getattr(pay,'treasuries',{}))),'facilitator_networks_at_apply':(policy or {}).get('supported_at_apply',[])}
+  return {**snapshot(Path(root)/'agents.db',ops),'telemetry_health':dict(getattr(app.state,'activity_health',{})),'active':state(),'configured_networks':list((policy or {}).get('treasuries',getattr(pay,'treasuries',{}))),'facilitator_networks_at_apply':(policy or {}).get('supported_at_apply',[])}
  @app.post('/ops/control/probe',include_in_schema=False)
  def check(body:dict,r:Request):
   authorize(r)

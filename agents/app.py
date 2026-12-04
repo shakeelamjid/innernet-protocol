@@ -24,10 +24,12 @@ def token(s):
  return sha(s.encode())
 def owner(r):
  k=getattr(r.state,'managed_key',None)
- if k: return k['agent']
+ if k:
+  live_activity.mark_owner(r,k['agent']); return k['agent']
  raw=r.headers.get('authorization','').removeprefix('Bearer ')
  if raw.startswith(('ina_','ink_')): fail(401,'Invalid credential for this resource')
- return getattr(r.state,'oauth_owner',None) or token(raw)
+ who=getattr(r.state,'oauth_owner',None) or token(raw)
+ live_activity.mark_owner(r,who); return who
 def idem_for(r): return getattr(r.state,'idem',None) or r.headers.get('idempotency-key','')
 def integer(v,lo,hi):
  if type(v) is not int or not lo<=v<=hi: fail(422,'Invalid integer range')
@@ -189,13 +191,15 @@ def create_app(path=None,payments=None,dev_token=None):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
   s=OPS[op]; who=owner(r)
   if (policy or {}).get('mode')=='pilot' and not secrets.compare_digest(who,policy.get('pilot_sha256','')): fail(403,'Restricted payment pilot')
-  idem=text(idem_for(r),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
+  idem=text(idem_for(r),LABEL); live_activity.correlate(r,who,idem,op); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
   use_credit=bool(getattr(r.state,'use_credit',False) or r.headers.get('x-innernet-billing')=='credit') and not bypass
+  live_activity.note(r,phase='validating',quote_microusdc=s['price_microusdc'],billing='credit' if use_credit else 'test' if bypass else 'x402')
   if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
   with lock:
    old=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
    if old:
     if old['fingerprint']!=fingerprint: fail(409,'Idempotency key reused with different request')
+    live_activity.note(r,journal_id=old['object_id'],replay=1,phase='recovering')
     if old['status']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))} if old['settlement'] else {})
     if credits.charged(db,old['object_id'],who): return finish(who,idem,None,None)
     recorded=settlement_journal.get(db,old['object_id'])
@@ -216,6 +220,7 @@ def create_app(path=None,payments=None,dev_token=None):
     if p['x402Version']!=2 or p['resource']['url']!=required['resource']['url'] or not isinstance(p['payload'],dict): raise ValueError('Invalid payment')
    except (ValueError,KeyError,StopIteration,TypeError,AttributeError,AssertionError): fail(402,'Payment does not match the current quote')
    p['extensions']=required['extensions']
+   live_activity.note(r,phase='verifying payment')
    try: verified=pay.verify(p,req)
    except Exception: fail(503,'Payment verification unavailable')
    if verified.get('isValid') is not True: fail(402,'Payment verification failed')
@@ -240,6 +245,7 @@ def create_app(path=None,payments=None,dev_token=None):
     accounts_portal.debit_budget(db,r,s['price_microusdc'])
     if not credits.debit(db,who,s['price_microusdc'],obj): fail(402,'Insufficient service credits')
    if req: settlement_journal.reserve(db,obj,'service',req,payhash)
+  live_activity.note(r,journal_id=obj,phase='settling' if req else 'executing')
   settlement=None
   if not bypass and not use_credit:
    try: settlement=pay.settle(p,req)
@@ -251,6 +257,7 @@ def create_app(path=None,payments=None,dev_token=None):
     fail(503,'Settlement not confirmed; request reserved for reconciliation')
   if settlement:
    with lock,db: settlement_journal.confirm(db,obj,settlement)
+  live_activity.note(r,phase='executing')
   return finish(who,idem,settlement,req)
  def finish(who,idem,settlement,req):
   with lock:
@@ -290,7 +297,8 @@ def create_app(path=None,payments=None,dev_token=None):
   def endpoint(body:dict,r:Request): return process(op,body,r)
   return endpoint
  def quote_route(s):
-  def quote():
+  def quote(r:Request):
+   live_activity.note(r,quote_microusdc=s['price_microusdc'],operation=s['operation'],billing='x402')
    if s['operation'] in paused: fail(503,'Service paused for new requests')
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
@@ -362,6 +370,7 @@ def create_app(path=None,payments=None,dev_token=None):
  def mcp(body:dict,r:Request):
   if body.get('jsonrpc')!='2.0': fail(400,'Invalid JSON-RPC')
   method=body.get('method'); ident=body.get('id'); params=body.get('params') or {}
+  if isinstance(method,str) and method in ('initialize','ping','tools/list'):live_activity.note(r,operation='MCP '+method)
   if 'id' not in body: return Response(status_code=202)
   if not isinstance(params,dict): return {'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}}
   def ok(result): return {'jsonrpc':'2.0','id':ident,'result':result}
@@ -371,6 +380,8 @@ def create_app(path=None,payments=None,dev_token=None):
   if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC in service credits or direct REST x402. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items()]+followups})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
+   if isinstance(name,str) and name in {'innernet_list_services',*(x['name'] for x in followups)}:live_activity.note(r,operation=name)
+   elif isinstance(name,str) and name.startswith('innernet_') and name[9:] in OPS:live_activity.note(r,operation=name[9:])
    if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']=='read' and name not in ('innernet_list_services','innernet_credit_balance','innernet_read_object','innernet_get_workflow','innernet_resolve_identity','innernet_get_custody_share','innernet_get_webhook_events'): return err(-32602,'Read-only key')
    if not isinstance(args,dict): return err(-32602,'Arguments must be an object')
    args=dict(args)
@@ -389,10 +400,11 @@ def create_app(path=None,payments=None,dev_token=None):
       if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
       if args.get('action') not in ('append','close','accept','complete','check_in') or not isinstance(args.get('body'),dict): fail(422,'Invalid or restricted workflow action')
       result=workflow_action(obj,args['action'],args['body'],r)
-    except HTTPException as e: return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
+    except HTTPException as e: live_activity.note(r,app_status=e.status_code); return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
    elif name.startswith('innernet_') and name[9:] in OPS:
     try: out=process(name[9:],args,r)
-    except HTTPException as e: return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
+    except HTTPException as e: live_activity.note(r,app_status=e.status_code); return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
+    live_activity.note(r,app_status=out.status_code)
     if out.status_code==402: return ok({'isError':True,'content':[{'type':'text','text':'Payment required. Use the REST SDK with an authorized x402 wallet. '+out.body.decode()}]})
     result=json.loads(out.body)
    else: return err(-32602,'Unknown tool')
@@ -416,5 +428,6 @@ def create_app(path=None,payments=None,dev_token=None):
  accounts_portal.install(app,db,lock)
  launch_control.install(app,root,db,lock,OPS,pay,policy)
  app.add_middleware(guard.Guard,max_body=MAX_BODY)
- app.add_middleware(live_activity.Activity,path=root/"agents.db",ops=tuple(OPS),key=hashlib.sha256(b"innernet-activity-v1"+keyfile.read_bytes()).digest())
+ app.state.activity_health={'dropped_writes':0}
+ app.add_middleware(live_activity.Activity,health=app.state.activity_health,path=root/"agents.db",ops=tuple(OPS),key=hashlib.sha256(b"innernet-activity-v1"+keyfile.read_bytes()).digest())
  return app

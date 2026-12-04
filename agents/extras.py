@@ -1,3 +1,4 @@
+import live_activity
 """Three isolated staging services. No provider payments or storage access."""
 import base64, hashlib, http.client, ipaddress, json, os, re, secrets, socket, ssl, threading, time
 from urllib.parse import urlsplit
@@ -81,11 +82,12 @@ def install(app,db,lock,*,owner,fail,text,LABEL,HEX,canon,sha,signed,pay,availab
    return {'threshold':p['threshold'],'envelope':s['envelope']}
  @app.post('/v1/delivery/{obj}/purchase')
  def purchase(obj:str,r:Request):
-  buyer=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL)
+  buyer=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL); live_activity.correlate(r,buyer,idem,'purchase_paid_delivery')
   with lock:
    old=db.execute('SELECT * FROM delivery_purchases WHERE object_id=?',(obj,)).fetchone()
    if old:
     if old['buyer']!=buyer: fail(404,'Delivery unavailable')
+    live_activity.note(r,journal_id='purchase:'+obj,replay=1)
     if old['state']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))})
     j=journal.get(db,'purchase:'+obj)
     if j and j['state']=='confirmed': return finish_purchase(obj,buyer,json.loads(j['settlement']),json.loads(j['requirements']))
@@ -93,6 +95,7 @@ def install(app,db,lock,*,owner,fail,text,LABEL,HEX,canon,sha,signed,pay,availab
    row,p=load(obj,'paid_delivery')
    if p['buyer_sha256']!=buyer: fail(404,'Delivery unavailable')
    if sellers.get(p['seller_id'])!={'owner_sha256':row['owner'],'addresses':p['addresses']}: fail(403,'Seller configuration changed; request a new delivery')
+  live_activity.note(r,quote_microusdc=p['amount_microusdc'],billing='x402',phase='validating')
   accepts=[dict(a,payTo=p['addresses'][a['network']]) for a in available(p['amount_microusdc']) if a['network'] in p['addresses']]
   if not accepts: fail(503,'Seller payment network unavailable')
   q={'x402Version':2,'resource':{'url':origin+'/v1/delivery/'+obj+'/purchase','description':'Purchase encrypted digital delivery from authorized seller','mimeType':'application/json'},'accepts':accepts}
@@ -113,6 +116,7 @@ def install(app,db,lock,*,owner,fail,text,LABEL,HEX,canon,sha,signed,pay,availab
    if db.execute('SELECT count(*) FROM delivery_purchases').fetchone()[0]>=2000 or db.execute('SELECT coalesce(sum(length(result)),0) FROM delivery_purchases').fetchone()[0]+len(canon(p['envelope']))+4096>128*1048576: fail(429,'Delivery ledger quota exceeded; contact operator')
    db.execute('INSERT INTO delivery_purchases VALUES(?,?,?,?,?,?,?)',(obj,buyer,idem,ph,'pending',None,None))
    journal.reserve(db,'purchase:'+obj,'delivery',req,ph)
+  live_activity.note(r,journal_id='purchase:'+obj,phase='settling')
   try: settlement=pay.settle(pp,req)
   except Exception:
    with lock,db: journal.uncertain(db,'purchase:'+obj)

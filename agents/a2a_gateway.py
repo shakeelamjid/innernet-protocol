@@ -1,3 +1,4 @@
+import live_activity
 """A2A v0.3 synchronous JSON-RPC subset; no streaming, task persistence or push notifications."""
 import json,uuid
 from fastapi import Request,HTTPException
@@ -20,8 +21,9 @@ def install(app,origin,ops,schema,process,owner,credit_status):
    if op not in ops or not isinstance(args,dict): return err(-32602,'Unknown operation or invalid arguments')
    r.state.idem=idem; r.state.use_credit=True
    out=process(op,args,r); result=json.loads(out.body)
+   live_activity.note(r,app_status=out.status_code)
    if out.status_code!=200: return err(-32000,'Service unavailable')
-  except HTTPException as e: return err(-32000,str(e.detail))
+  except HTTPException as e: live_activity.note(r,app_status=e.status_code); return err(-32000,str(e.detail))
   except (KeyError,TypeError,ValueError,AttributeError): return err(-32602,'Invalid message data')
   return {'jsonrpc':'2.0','id':ident,'result':{'kind':'message','role':'agent','messageId':str(uuid.uuid4()),'parts':[{'kind':'data','data':result}]}}
 
@@ -41,8 +43,9 @@ def install(app,origin,ops,schema,process,owner,credit_status):
    data=parts[0]['data'];op=data['operation'];args=data['arguments'];idem=data['idempotency_key']
    if op not in ops or not isinstance(args,dict): return err(-32602,'Unknown operation or invalid arguments')
    r.state.idem=idem;r.state.use_credit=True;out=process(op,args,r)
+   live_activity.note(r,app_status=out.status_code)
    if out.status_code!=200: return err(-32000,'Service unavailable')
    result=json.loads(out.body)
-  except HTTPException as e: return err(-32000,str(e.detail))
+  except HTTPException as e: live_activity.note(r,app_status=e.status_code); return err(-32000,str(e.detail))
   except (KeyError,TypeError,ValueError,AttributeError): return err(-32602,'Invalid message data')
   return {'jsonrpc':'2.0','id':ident,'result':{'message':{'role':'ROLE_AGENT','messageId':str(uuid.uuid4()),'parts':[{'data':result,'mediaType':'application/json'}]}}}
