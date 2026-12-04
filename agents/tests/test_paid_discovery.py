@@ -26,6 +26,8 @@ def test_paid_discovery_and_every_probe(monkeypatch,tmp_path):
     c,f,internal=setup(monkeypatch,tmp_path,prices={OP:7000},disabled=['save_agent_state'])
     spec=c.get(PREFIX+'/discovery/openapi.json').json()
     paths=spec['paths']; assert len(paths)==27
+    assert spec['info']['version']=='1.0.0-rc.7.1'
+    assert c.get(PREFIX+'/healthz').json()['version']=='1.0.0-rc.7.1'
     assert spec['info']['contact']['email']=='operator@example.org'
     assert spec['servers']==[{'url':ORIGIN}]
     assert paths[PREFIX+'/v1/'+OP]['post']['x-payment-info']['price']['amount']=='0.007'

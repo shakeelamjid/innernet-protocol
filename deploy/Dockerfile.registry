@@ -3,6 +3,7 @@
 # persistent volume at /var/lib/innernet-registry, health check path /registry/healthz.
 FROM python:3.12-slim
 WORKDIR /app
+LABEL org.opencontainers.image.version="1.0.0-rc.7.1"
 COPY pyproject.toml LICENSE README.md ./
 COPY innernet2 ./innernet2
 COPY deploy/rc6_telemetry_hotfix.py deploy/rc6_health_smoke.py /tmp/innernet-build/
@@ -19,11 +20,11 @@ RUN python -m venv /opt/innernet-agents \
     && /opt/innernet-agents/bin/python -m pip install --no-cache-dir -r /tmp/innernet-agent-requirements.txt \
     && rm /tmp/innernet-agent-requirements.txt
 COPY agents/*.py agents/catalog.json agents/console.html agents/console.js agents/console.css /app/agents/
+COPY deploy/registry_with_agents.py deploy/agent_route.py /app/deploy/
 RUN python /tmp/innernet-build/rc6_telemetry_hotfix.py /app/agents/app.py \
     && python /tmp/innernet-build/rc6_health_smoke.py registry \
     && /opt/innernet-agents/bin/python /tmp/innernet-build/rc6_health_smoke.py agent \
     && rm -rf /tmp/innernet-build
-COPY deploy/registry_with_agents.py deploy/agent_route.py /app/deploy/
 USER 10001:10001
 ENV INNERNET_REGISTRY_DB=/var/lib/innernet-registry/registry.db \
     INNERNET_REGISTRY_KEY_FILE=/var/lib/innernet-registry/registry_ed25519 \
