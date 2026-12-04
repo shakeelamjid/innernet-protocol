@@ -1,0 +1,240 @@
+"""Isolated agent-service preview. Run as a single worker; never touches registry DB."""
+import base64, hashlib, json, os, re, secrets, sqlite3, time, threading
+from pathlib import Path
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import JSONResponse, Response
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from payments import Payments, b64, unb64
+
+CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
+MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
+TOKEN=re.compile(r'[A-Za-z0-9_-]{43,128}'); HEX=re.compile(r'[0-9a-f]{64}'); LABEL=re.compile(r'[a-zA-Z0-9_.:-]{1,96}')
+def sha(b): return hashlib.sha256(b).hexdigest()
+def canon(o): return json.dumps(o,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
+def fail(n,msg): raise HTTPException(n,msg)
+def token(s):
+ if not isinstance(s,str) or not TOKEN.fullmatch(s): fail(401,'A random 32-byte base64url bearer token is required')
+ return sha(s.encode())
+def owner(r): return token(r.headers.get('authorization','').removeprefix('Bearer '))
+def integer(v,lo,hi):
+ if type(v) is not int or not lo<=v<=hi: fail(422,'Invalid integer range')
+ return v
+def text(v,pattern):
+ if not isinstance(v,str) or not pattern.fullmatch(v): fail(422,'Invalid field format')
+ return v
+def ciphertext(v):
+ if not isinstance(v,dict) or set(v)!={'alg','nonce','ciphertext'} or v['alg']!='A256GCM': fail(422,'Client-side A256GCM envelope required')
+ try:
+  nonce=base64.b64decode(v['nonce'],validate=True); data=base64.b64decode(v['ciphertext'],validate=True)
+ except (TypeError,ValueError): fail(422,'Invalid base64 envelope')
+ if len(nonce)!=12 or not 16<=len(data)<=MAX+16: fail(422,'Invalid nonce or ciphertext size')
+ return v
+
+def create_app(path=None,payments=None,dev_token=None):
+ root=Path(path or os.getenv('AGENT_DATA','./agent-data')); root.mkdir(parents=True,exist_ok=True,mode=0o700)
+ keyfile=root/'receipt.key'
+ if not keyfile.exists():
+  fd=os.open(keyfile,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+  with os.fdopen(fd,'wb') as f: f.write(Ed25519PrivateKey.generate().private_bytes_raw())
+ key=Ed25519PrivateKey.from_private_bytes(keyfile.read_bytes()); public=base64.b64encode(key.public_key().public_bytes_raw()).decode()
+ pay=payments or Payments(); dev=dev_token if dev_token is not None else os.getenv('AGENT_TEST_TOKEN',''); devhash=token(dev) if dev else None
+ origin=os.getenv('AGENT_PUBLIC_URL','https://api.innernetcorp.com').rstrip('/')
+ lock=threading.RLock(); db=sqlite3.connect(root/'agents.db',check_same_thread=False); db.row_factory=sqlite3.Row
+ db.executescript('''PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+ CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, owner TEXT, op TEXT, mode TEXT, body TEXT, expires INTEGER, available INTEGER, cap TEXT, used INTEGER DEFAULT 0, state TEXT, created INTEGER);
+ CREATE INDEX IF NOT EXISTS owned ON objects(owner,state,expires);
+ CREATE TABLE IF NOT EXISTS requests(owner TEXT, idem TEXT, fingerprint TEXT, payment TEXT UNIQUE, object_id TEXT, status TEXT, settlement TEXT, result TEXT, PRIMARY KEY(owner,idem));
+ CREATE TABLE IF NOT EXISTS transactions(network TEXT, tx TEXT, PRIMARY KEY(network,tx));'''); db.commit()
+ app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
+ def signed(data): return {'record':data,'signature':base64.b64encode(key.sign(canon(data))).decode(),'public_key':public,'algorithm':'Ed25519'}
+ def available(amount):
+  try: return pay.accepts(amount)
+  except Exception: fail(503,'Payment facilitator unavailable')
+ def prepare(s,b):
+  if not isinstance(b,dict): fail(422,'JSON object required')
+  mode=s['mode']; now=int(time.time()); ttl=integer(b.get('ttl_seconds',86400),60,MAX_TTL); cap=None; at=now
+  if mode in ('proof','audit'):
+   if set(b)-{'sha256','ttl_seconds'}: fail(422,'Only a digest and TTL are accepted')
+   payload={'sha256':text(b.get('sha256'),HEX)}
+  elif mode=='grant':
+   if set(b)-{'object_id','capability_sha256','ttl_seconds'}: fail(422,'Unexpected fields')
+   payload={'object_id':text(b.get('object_id'),HEX)}; cap=text(b.get('capability_sha256'),HEX)
+  else:
+   allowed={'envelope','ttl_seconds'}
+   if mode in ('memory','state','checkpoint'): allowed|={'namespace','key'}
+   if mode in ('share','once','schedule'): allowed|={'capability_sha256'}
+   if mode=='schedule': allowed|={'release_at'}
+   if set(b)-allowed: fail(422,'Unexpected fields')
+   payload={'envelope':ciphertext(b.get('envelope'))}
+   if mode in ('memory','state','checkpoint'): payload.update(namespace=text(b.get('namespace'),LABEL),key=text(b.get('key'),LABEL))
+   if mode in ('share','once','schedule'): cap=text(b.get('capability_sha256'),HEX)
+   if mode=='schedule': at=integer(b.get('release_at'),now,now+ttl-1)
+  return payload,now+ttl,at,cap
+ def schema(s):
+  mode=s['mode']; props={'ttl_seconds':{'type':'integer','minimum':60,'maximum':MAX_TTL,'default':86400}}; req=[]
+  def field(n,v): props[n]=v; req.append(n)
+  if mode in ('proof','audit'): field('sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
+  elif mode=='grant': field('object_id',{'type':'string','pattern':'^[0-9a-f]{64}$'}); field('capability_sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
+  else:
+   field('envelope',{'type':'object','properties':{'alg':{'const':'A256GCM'},'nonce':{'type':'string'},'ciphertext':{'type':'string'}},'required':['alg','nonce','ciphertext'],'additionalProperties':False})
+   if mode in ('memory','state','checkpoint'):
+    for n in ('namespace','key'): field(n,{'type':'string','maxLength':96})
+   if mode in ('share','once','schedule'): field('capability_sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
+   if mode=='schedule': field('release_at',{'type':'integer'})
+  return {'type':'object','properties':props,'required':req,'additionalProperties':False}
+ @app.middleware('http')
+ async def limits(r,call_next):
+  if r.url.path=='/mcp' and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
+  if r.method=='POST':
+   size=r.headers.get('content-length')
+   if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
+   if int(size)>MAX_BODY: return JSONResponse({'detail':'Body too large'},413)
+  res=await call_next(r); res.headers['Cache-Control']='no-store'; res.headers['X-Content-Type-Options']='nosniff'; return res
+ @app.get('/healthz')
+ def health(): return {'ok':True,'version':CAT['version'],'test_mode':bool(devhash)}
+ @app.get('/v1/services')
+ def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s)) if s['status']=='implemented' else s for s in CAT['services']]}
+ @app.get('/v1/networks')
+ def networks(): return {'accepts':available(1000)}
+ @app.get('/v1/receipt-key')
+ def receipt_key(): return {'algorithm':'Ed25519','public_key':public}
+ @app.get('/.well-known/x402')
+ def discovery(): return {'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in OPS.values()],'catalog':origin+'/v1/services','openapi':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'}}
+ def process(op,b,r):
+  s=OPS[op]; who=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
+  with lock:
+   old=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
+   if old:
+    if old['fingerprint']!=fingerprint: fail(409,'Idempotency key reused with different request')
+    if old['status']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))} if old['settlement'] else {})
+    fail(409,'Request pending or settlement uncertain; do not retry with a new key. Contact operator.')
+  payload,expires,at,cap=prepare(s,b)
+  sig=r.headers.get('payment-signature'); p=req=None
+  if not bypass:
+   accepts=available(s['price_microusdc'])
+   if not accepts: fail(503,'No configured payment network is available')
+   required={'x402Version':2,'resource':{'url':origin+s['path'],'description':s['description'],'mimeType':'application/json'},'accepts':accepts}
+   if not sig: return JSONResponse(required,402,headers={'PAYMENT-REQUIRED':b64(required)})
+   if len(sig)>65536: fail(400,'Payment header too large')
+   try:
+    p=unb64(sig); req=next(a for a in accepts if a==p['accepted'])
+    if p['x402Version']!=2 or p['resource']['url']!=required['resource']['url'] or not isinstance(p['payload'],dict): raise ValueError('Invalid payment')
+   except (ValueError,KeyError,StopIteration,TypeError,AttributeError,AssertionError): fail(402,'Payment does not match the current quote')
+   try: verified=pay.verify(p,req)
+   except Exception: fail(503,'Payment verification unavailable')
+   if verified.get('isValid') is not True: fail(402,'Payment verification failed')
+  # Reserve storage and replay key before making any irreversible call.
+  obj=secrets.token_hex(32); payhash=sha(canon([req['network'],p['payload']])) if p else None
+  with lock,db:
+   if db.execute('SELECT 1 FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone(): fail(409,'Concurrent request; retry same key')
+   db.execute("DELETE FROM objects WHERE expires<=? AND state='active' AND mode NOT IN ('audit','proof')",(now,))
+   for scope,params,limit,countlim in [('owner=?',(who,),8*MAX,2000),('1=1',(),128*MAX,20000)]:
+    count,size=db.execute('SELECT count(*),coalesce(sum(length(body)),0) FROM objects WHERE '+scope,params).fetchone()
+    if count>=countlim or size+len(canon(payload))>limit: fail(429,'Storage quota exceeded')
+   if s['mode']=='grant':
+    target=db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(payload['object_id'],who,now)).fetchone()
+    if not target or target['mode'] in ('once','grant','schedule','proof','audit'): fail(404,'Shareable object not found')
+    expires=min(expires,target['expires'])
+   try: db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)',(who,idem,fingerprint,payhash,obj,'pending',None,None))
+   except sqlite3.IntegrityError: fail(409,'Payment already reserved')
+   db.execute('INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?,?)',(obj,who,op,s['mode'],json.dumps(payload),expires,at,cap,0,'pending',now))
+  settlement=None
+  if not bypass:
+   try: settlement=pay.settle(p,req)
+   except Exception: fail(503,'Settlement uncertain; request reserved for operator reconciliation')
+   if settlement.get('success') is not True or settlement.get('network')!=req['network'] or not isinstance(settlement.get('transaction'),str) or not settlement['transaction']: fail(503,'Settlement not confirmed; request reserved for reconciliation')
+  with lock,db:
+   if settlement:
+    try: db.execute('INSERT INTO transactions VALUES(?,?)',(settlement['network'],settlement['transaction']))
+    except sqlite3.IntegrityError: fail(409,'Settlement transaction already used; operator review required')
+   result={'id':obj,'operation':op,'expires_at':expires,'available_at':at}
+   if cap: result['redeem_path']='/v1/redeem/'+obj
+   if s['mode'] in ('proof','audit'):
+    record={'id':obj,'operation':op,'sha256':payload['sha256'],'issued_at':int(time.time()),'owner':who}
+    if s['mode']=='audit':
+     prev=db.execute("SELECT body FROM objects WHERE owner=? AND mode='audit' AND state='active' ORDER BY rowid DESC LIMIT 1",(who,)).fetchone(); record['previous']=sha(canon(json.loads(prev['body']))) if prev else None
+    payload=signed(record); result['proof']=payload
+   result['receipt']=signed({'id':obj,'operation':op,'request_sha256':fingerprint,'issued_at':int(time.time()),'amount_microusdc':0 if bypass else s['price_microusdc'],'network':req['network'] if req else 'test','transaction':settlement['transaction'] if settlement else None})
+   db.execute("UPDATE objects SET state='active',body=? WHERE id=?",(json.dumps(payload),obj)); db.execute("UPDATE requests SET status='done',settlement=?,result=? WHERE owner=? AND idem=?",(json.dumps(settlement) if settlement else None,json.dumps(result),who,idem))
+  return JSONResponse(result,headers={'PAYMENT-RESPONSE':b64(settlement)} if settlement else {})
+ def route(op):
+  def endpoint(body:dict,r:Request): return process(op,body,r)
+  return endpoint
+ def quote_route(s):
+  def quote():
+   accepts=available(s['price_microusdc'])
+   if not accepts: fail(503,'No configured payment network is available')
+   q={'x402Version':2,'resource':{'url':origin+s['path'],'description':s['description'],'mimeType':'application/json'},'accepts':accepts}
+   return JSONResponse(q,402,headers={'PAYMENT-REQUIRED':b64(q)})
+  return quote
+ for op,s in OPS.items(): app.add_api_route(s['path'],quote_route(s),methods=['GET'],include_in_schema=False)
+ for op,s in OPS.items(): app.add_api_route(s['path'],route(op),methods=['POST'],operation_id=op,summary=s['name'],description=s['description'],openapi_extra={'parameters':[{'name':'Authorization','in':'header','required':True,'schema':{'type':'string'}},{'name':'Idempotency-Key','in':'header','required':True,'schema':{'type':'string'}},{'name':'PAYMENT-SIGNATURE','in':'header','required':False,'schema':{'type':'string'}}],'requestBody':{'content':{'application/json':{'schema':schema(s)}}}})
+ def fetch(who,obj):
+  return db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(obj,who,int(time.time()))).fetchone()
+ def view(row): return {'id':row['id'],'operation':row['op'],'data':json.loads(row['body']),'expires_at':row['expires']}
+ @app.get('/v1/objects/{obj}')
+ def read(obj:str,r:Request):
+  who=owner(r)
+  with lock:
+   row=fetch(who,obj)
+   if not row: fail(404,'Object not found')
+   return view(row)
+ @app.get('/v1/latest/{kind}/{namespace}/{key_name}')
+ def latest(kind:str,namespace:str,key_name:str,r:Request):
+  who=owner(r)
+  if kind not in ('memory','state','checkpoint'): fail(422,'Invalid kind')
+  text(namespace,LABEL); text(key_name,LABEL)
+  with lock:
+   row=db.execute("SELECT * FROM objects WHERE owner=? AND mode=? AND state='active' AND expires>? AND json_extract(body,'$.namespace')=? AND json_extract(body,'$.key')=? ORDER BY rowid DESC LIMIT 1",(who,kind,int(time.time()),namespace,key_name)).fetchone()
+   if not row: fail(404,'Object not found')
+   return view(row)
+ @app.get('/v1/audit')
+ def audit(r:Request,offset:int=0,limit:int=100):
+  who=owner(r); integer(offset,0,20000); integer(limit,1,200)
+  with lock:
+   rows=db.execute("SELECT * FROM objects WHERE owner=? AND mode='audit' AND state='active' ORDER BY rowid LIMIT ? OFFSET ?",(who,limit,offset)).fetchall()
+   return {'records':[json.loads(row['body']) for row in rows],'offset':offset,'limit':limit}
+ @app.delete('/v1/objects/{obj}')
+ def revoke(obj:str,r:Request):
+  who=owner(r)
+  with lock,db:
+   row=fetch(who,obj)
+   if not row: fail(404,'Object not found')
+   if row['mode'] in ('audit','proof'): fail(409,'Signed evidence cannot be deleted via this endpoint')
+   db.execute('DELETE FROM objects WHERE id=?',(obj,)); return {'revoked':True}
+ @app.post('/v1/redeem/{obj}')
+ def redeem(obj:str,r:Request):
+  cap=token(r.headers.get('authorization','').removeprefix('Bearer ')); now=int(time.time())
+  with lock,db:
+   row=db.execute("SELECT * FROM objects WHERE id=? AND cap=? AND state='active' AND expires>? AND available<=? AND used=0",(obj,cap,now,now)).fetchone()
+   if not row: fail(404,'Unavailable')
+   if row['mode']=='grant':
+    row=fetch(row['owner'],json.loads(row['body'])['object_id'])
+    if not row: fail(404,'Unavailable')
+   if row['mode']=='once': db.execute('UPDATE objects SET used=1 WHERE id=?',(obj,))
+   return view(row)
+ @app.get('/mcp')
+ def mcp_get(): return Response(status_code=405,headers={'Allow':'POST'})
+ @app.post('/mcp')
+ def mcp(body:dict,r:Request):
+  if body.get('jsonrpc')!='2.0': fail(400,'Invalid JSON-RPC')
+  method=body.get('method'); ident=body.get('id'); params=body.get('params') or {}
+  if 'id' not in body: return Response(status_code=202)
+  def ok(result): return {'jsonrpc':'2.0','id':ident,'result':result}
+  def err(code,msg): return {'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
+  if method=='initialize': return ok({'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-services','version':CAT['version']}})
+  if method=='ping': return ok({})
+  if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Requires bearer and x402 payment (or operator test grant).','inputSchema':schema(s)} for op,s in OPS.items()]})
+  if method=='tools/call':
+   name=params.get('name',''); args=params.get('arguments',{})
+   if name=='innernet_list_services': result=catalog()
+   elif name.startswith('innernet_') and name[9:] in OPS:
+    try: out=process(name[9:],args,r)
+    except HTTPException as e: return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
+    if out.status_code==402: return ok({'isError':True,'content':[{'type':'text','text':'Payment required. Use the REST SDK with an authorized x402 wallet. '+out.body.decode()}]})
+    result=json.loads(out.body)
+   else: return err(-32602,'Unknown tool')
+   return ok({'content':[{'type':'text','text':json.dumps(result)}]})
+  return err(-32601,'Method not found')
+ return app

@@ -931,9 +931,12 @@ def create_app(settings: Settings, *, store: Store | None = None, rpc=chain.http
     admin_web.register(app, store=store, settings=settings, P=P, guard=guard, client_ip=client_ip, body_json=body_json,
                        new_flow=new_flow, take_flow=take_flow, limiter=limiter, cookie_secure=settings.cookie_secure,
                        page=page, payout_ok=payout_ok, rpc=rpc)
-    from . import x402_gateway
-    x402_gateway.register(app, store=store, settings=settings, P=P, terms=terms,
-                          **(x402 or {}))
+    # Opt-in retirement of legacy agent compute after existing jobs are drained.
+    import os as _agent_os
+    if _agent_os.environ.get("INNERNET_DISABLE_LEGACY_AGENT_COMPUTE") != "1":
+        from . import x402_gateway
+        x402_gateway.register(app, store=store, settings=settings, P=P, terms=terms,
+                              **(x402 or {}))
     from . import send
     send.register(app, store=store, settings=settings, P=P, guard=guard, client_ip=client_ip, limiter=limiter, page=page, rpc=rpc,
                   signer=registry_key)
