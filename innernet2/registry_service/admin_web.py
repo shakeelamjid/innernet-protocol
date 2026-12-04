@@ -107,6 +107,39 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
     def admin_page():
         return page("admin.html")
 
+    # Agentic controls use the existing admin session and CSRF guard, never a browser ops token.
+    from .agent_admin import call_agent
+
+    @app.get(P + "/admin-agents")
+    def agent_admin_page(request: Request):
+        admin_session(request)
+        return page("admin-agents.html")
+
+    @app.get(P + "/api/admin/agents/control")
+    async def agent_control_read(request: Request):
+        admin_session(request)
+        guard(request)
+        return await call_agent("GET", "")
+
+    @app.post(P + "/api/admin/agents/control/probe")
+    async def agent_control_probe(request: Request):
+        admin_session(request)
+        guard(request)
+        limiter.check("agent-admin-probe", client_ip(request), 12, 600)
+        return await call_agent("POST", "/probe", await body_json(request))
+
+    @app.post(P + "/api/admin/agents/control")
+    async def agent_control_save(request: Request):
+        admin_session(request)
+        guard(request)
+        limiter.check("agent-admin-save", client_ip(request), 12, 600)
+        data = await body_json(request)
+        result = await call_agent("POST", "", data)
+        if result.status_code == 200:
+            # No credentials or addresses in the Human admin audit trail.
+            log("agent-launch-policy", "-", "mode=" + str(data.get("mode", "")), request)
+        return result
+
     # ---- sign-in ---------------------------------------------------------
     @app.get(P + "/api/admin/config")
     def admin_config():

@@ -8,6 +8,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 log = logging.getLogger('innernet.supervisor')
 
@@ -21,6 +22,12 @@ def supervise(registry_cmd, agent_cmd=None, *, agent_cwd=None, retry_seconds=15)
     signal.signal(signal.SIGINT, stop)
     next_start = 0.0
     code = 0
+    policy = Path(os.getenv("AGENT_DATA", "/var/lib/innernet-registry/agents")) / "launch-policy.json"
+    def revision():
+        try: return policy.stat().st_ino, policy.stat().st_mtime_ns
+        except FileNotFoundError: return None
+    active_revision = revision()
+    reloading = False
     try:
         registry = subprocess.Popen(registry_cmd)
         while not stopping:
@@ -30,12 +37,18 @@ def supervise(registry_cmd, agent_cmd=None, *, agent_cwd=None, retry_seconds=15)
                 log.error('Registry exited (%s)', status)
                 break
             if agent_cmd:
+                if agent is not None and agent.poll() is None and not reloading and revision() != active_revision:
+                    log.info("Applying agent launch policy with graceful agent-only restart")
+                    agent.terminate()
+                    reloading = True
                 if agent is not None and agent.poll() is not None:
                     log.error('Agent API exited (%s); retry in %ss', agent.returncode, retry_seconds)
                     agent = None
-                    next_start = time.monotonic() + retry_seconds
+                    next_start = time.monotonic() + (0 if reloading else retry_seconds)
+                    reloading = False
                 if agent is None and time.monotonic() >= next_start:
                     try:
+                        active_revision = revision()
                         agent = subprocess.Popen(agent_cmd, cwd=agent_cwd)
                     except OSError:
                         log.exception('Agent API failed to start; registry remains running')

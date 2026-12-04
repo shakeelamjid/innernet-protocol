@@ -10,7 +10,8 @@ import workflows
 import extras
 import settlement_journal
 import access, credits, funding, discovery as discovery_meta
-import operations, guard, accounts_portal
+import operations, guard, accounts_portal, launch_control
+from copy import deepcopy
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -44,6 +45,10 @@ def ciphertext(v):
 
 def create_app(path=None,payments=None,dev_token=None):
  root=Path(path or os.getenv('AGENT_DATA','./agent-data')); root.mkdir(parents=True,exist_ok=True,mode=0o700)
+ policy=launch_control.load(root)
+ CAT=deepcopy(globals()['CAT']); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
+ for op,price in (policy or {}).get('prices',{}).items(): OPS[op]['price_microusdc']=price
+ paused=set((policy or {}).get('disabled',[]))
  keyfile=root/'receipt.key'
  if not keyfile.exists():
   fd=os.open(keyfile,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
@@ -125,6 +130,8 @@ def create_app(path=None,payments=None,dev_token=None):
    if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
    if int(size)>MAX_BODY: return JSONResponse({'detail':'Body too large'},413)
   raw=r.headers.get('authorization','').removeprefix('Bearer ')
+  if (policy or {}).get('mode')=='pilot' and r.method=='POST' and (r.url.path in {s['path'] for s in OPS.values()} or r.url.path in ('/v1/credits/topups','/mcp/funding','/a2a','/a2a/v1','/mcp') or (r.url.path.startswith('/v1/delivery/') and r.url.path.endswith('/purchase'))):
+   if not secrets.compare_digest(sha(raw.encode()),policy.get('pilot_sha256','')): return JSONResponse({'detail':'Restricted payment pilot'},403)
   if raw.startswith('ink_'):
    try:
     with lock: k=accounts_portal.managed(db,raw)
@@ -157,7 +164,7 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/healthz')
  def health(): return {'ok':True,'version':CAT['version'],'test_mode':bool(devhash)}
  @app.get('/v1/services')
- def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s)) if s['status']=='implemented' else s for s in CAT['services']]}
+ def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s), availability='paused' if s['operation'] in paused else 'configuration_required' if (s['mode']=='paid_delivery' and not sellers) or (s['mode']=='webhook' and not hooks) else 'implemented') if s['status']=='implemented' else s for s in CAT['services']]}
  @app.get('/v1/networks')
  def networks(): return {'accepts':available(1000)}
  @app.get('/v1/requests/{idem}')
@@ -172,14 +179,16 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/v1/payment-readiness')
  def readiness():
   if not isinstance(pay,Payments): return {'mode':'test','networks':[]}
-  return pay.readiness()
+  result=pay.readiness(); result['launch_mode']=(policy or {}).get('mode','legacy' if pay.enabled else 'off'); verified=(policy or {}).get('verified',{}); result['verified_networks']=list(verified); result['live_settlement_verified']=bool(result.get('available_networks')) and set(result['available_networks'])<=set(verified); return result
  @app.get('/v1/receipt-key')
  def receipt_key(): return {'algorithm':'Ed25519','public_key':public}
  @app.get('/.well-known/x402')
- def discovery(): return {'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in OPS.values()],'catalog':origin+'/v1/services','openapi':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'}}
+ def discovery(): return {'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in OPS.values() if s['operation'] not in paused and (not isinstance(pay,Payments) or not ((s['mode']=='paid_delivery' and not sellers) or (s['mode']=='webhook' and not hooks))) and ((policy or {}).get('mode','legacy') in ('legacy','public')) and (not isinstance(pay,Payments) or pay.enabled)],'catalog':origin+'/v1/services','openapi':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'}}
  def process(op,b,r):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
-  s=OPS[op]; who=owner(r); idem=text(idem_for(r),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
+  s=OPS[op]; who=owner(r)
+  if (policy or {}).get('mode')=='pilot' and not secrets.compare_digest(who,policy.get('pilot_sha256','')): fail(403,'Restricted payment pilot')
+  idem=text(idem_for(r),LABEL); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
   use_credit=bool(getattr(r.state,'use_credit',False) or r.headers.get('x-innernet-billing')=='credit') and not bypass
   if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
   with lock:
@@ -191,6 +200,7 @@ def create_app(path=None,payments=None,dev_token=None):
     recorded=settlement_journal.get(db,old['object_id'])
     if recorded and recorded['state']=='confirmed': return finish(who,idem,json.loads(recorded['settlement']),json.loads(recorded['requirements']))
     fail(409,'Request pending or settlement uncertain; check request status, do not use a new key.')
+  if op in paused: fail(503,'Service paused for new requests')
   payload,expires,at,cap=prepare(s,b,who)
   sig=r.headers.get('payment-signature'); p=req=None
   if use_credit and sig: fail(400,'Choose credit or x402, not both')
@@ -271,7 +281,7 @@ def create_app(path=None,payments=None,dev_token=None):
      prev=db.execute("SELECT body FROM objects WHERE owner=? AND mode='audit' AND state='active' ORDER BY rowid DESC LIMIT 1",(who,)).fetchone(); record['previous']=sha(canon(json.loads(prev['body']))) if prev else None
     payload=signed(record); result['proof']=payload
    credit_amount=credits.charged(db,obj,who)
-   result['receipt']=signed({'id':obj,'operation':op,'request_sha256':fingerprint,'issued_at':int(time.time()),'amount_microusdc':credit_amount if credit_amount else (0 if bypass else s['price_microusdc']),'network':req['network'] if req else ('service-credit' if credit_amount else 'test'),'transaction':settlement['transaction'] if settlement else None})
+   result['receipt']=signed({'id':obj,'operation':op,'request_sha256':fingerprint,'issued_at':int(time.time()),'amount_microusdc':credit_amount if credit_amount else (0 if bypass else int(req['amount'])),'network':req['network'] if req else ('service-credit' if credit_amount else 'test'),'transaction':settlement['transaction'] if settlement else None})
    db.execute("UPDATE objects SET state='active',body=? WHERE id=?",(json.dumps(payload),obj)); db.execute("UPDATE requests SET status='done',settlement=?,result=? WHERE owner=? AND idem=?",(json.dumps(settlement) if settlement else None,json.dumps(result),who,idem))
    if settlement: settlement_journal.applied(db,obj)
   return JSONResponse(result,headers={'PAYMENT-RESPONSE':b64(settlement)} if settlement else {})
@@ -280,6 +290,7 @@ def create_app(path=None,payments=None,dev_token=None):
   return endpoint
  def quote_route(s):
   def quote():
+   if s['operation'] in paused: fail(503,'Service paused for new requests')
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
    q=discovery_meta.quote(origin,s,accepts,schema(s))
@@ -402,5 +413,6 @@ def create_app(path=None,payments=None,dev_token=None):
  a2a_gateway.install(app,origin,OPS,schema,process,owner,credit_status)
  operations.install(app,db,lock,root,owner)
  accounts_portal.install(app,db,lock)
+ launch_control.install(app,root,db,lock,OPS,pay,policy)
  app.add_middleware(guard.Guard,max_body=MAX_BODY)
  return app

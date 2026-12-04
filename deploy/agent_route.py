@@ -41,6 +41,8 @@ class AgentRoute:
         tail = path[len(prefix):] or '/'
         if any(x in tail for x in ('\\','%','\x00','//')) or any(s in ('.','..') for s in tail.split('/')):
             return await JSONResponse({'detail':'Invalid path'},400)(scope,receive,send)
+        if tail == '/ops/control' or tail.startswith('/ops/control/'):
+            return await JSONResponse({'detail':'Not found'},404)(scope,receive,send)
         self.inflight += 1
         try:
             body = bytearray()

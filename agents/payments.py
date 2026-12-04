@@ -3,6 +3,9 @@ import base64, json, os, re, time, secrets
 import httpx
 from urllib.parse import urlsplit
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+import jwt
 
 ASSETS={
  'eip155:8453':('0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913','USD Coin','2'),
@@ -32,10 +35,17 @@ class Payments:
  def call(self,method,op,body=None):
   url=self.url+'/'+op; headers={}
   if self.key:
-   raw=base64.b64decode(self.secret,validate=True)
-   if len(raw) not in (32,64): raise ValueError('Invalid CDP key')
-   now=int(time.time()); head={'alg':'EdDSA','kid':self.key,'typ':'JWT','nonce':secrets.token_hex(16)}; claims={'sub':self.key,'iss':'cdp','aud':['cdp_service'],'nbf':now,'exp':now+120,'uri':method+' '+url.split('://',1)[1]}
-   msg=url64(json.dumps(head).encode())+'.'+url64(json.dumps(claims).encode()); headers['Authorization']='Bearer '+msg+'.'+url64(Ed25519PrivateKey.from_private_bytes(raw[:32]).sign(msg.encode()))
+   secret=self.secret.strip().replace('\\n','\n')
+   if secret.startswith('-----BEGIN'):
+    signer=serialization.load_pem_private_key(secret.encode(),password=None)
+    if not isinstance(signer,ec.EllipticCurvePrivateKey) or not isinstance(signer.curve,ec.SECP256R1):raise ValueError('CDP ECDSA key must be P-256')
+    alg='ES256'
+   else:
+    raw=base64.b64decode(secret,validate=True)
+    if len(raw) not in (32,64): raise ValueError('Invalid CDP key')
+    signer=Ed25519PrivateKey.from_private_bytes(raw[:32]);alg='EdDSA'
+   now=int(time.time()); head={'kid':self.key,'typ':'JWT','nonce':secrets.token_hex(16)}; claims={'sub':self.key,'iss':'cdp','aud':['cdp_service'],'nbf':now,'exp':now+120,'uri':method+' '+url.split('://',1)[1]}
+   headers['Authorization']='Bearer '+jwt.encode(claims,signer,algorithm=alg,headers=head)
   r=httpx.request(method,url,json=body,headers=headers,timeout=20); r.raise_for_status(); return r.json()
  def accepts(self,amount):
   if not self.enabled or not self.treasuries: return []

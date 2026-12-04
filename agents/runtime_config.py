@@ -49,3 +49,6 @@ def configure():
         token=path.read_text().strip()
         if len(token)<43: raise ValueError('Operator token file invalid')
         os.environ['AGENT_OPS_TOKEN']=token
+
+    from launch_control import apply_env
+    apply_env(os.environ["AGENT_DATA"])

@@ -16,6 +16,7 @@ def backup(source, destination):
    if dst.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Backup integrity check failed')
   shutil.copyfile(source/'receipt.key',staging/'receipt.key')
   if (source/'ops.token').is_file(): shutil.copyfile(source/'ops.token',staging/'ops.token')
+  if (source/'launch-policy.json').is_file(): shutil.copyfile(source/'launch-policy.json',staging/'launch-policy.json')
   for f in staging.iterdir(): f.chmod(0o600)
   staging.rename(destination)
  except BaseException:
