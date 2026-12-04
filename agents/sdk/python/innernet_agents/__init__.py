@@ -1,6 +1,36 @@
 """Local encryption + bounded x402 negotiation. Wallet signer is supplied by the caller."""
 import base64, hashlib, json, secrets, uuid
 import httpx
+from urllib.parse import quote, urlsplit
+USDC_ASSETS={'eip155:8453': '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913', 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp': 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v', 'eip155:137': '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359', 'eip155:42161': '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', 'eip155:10': '0x0b2C639c533813f4Aa9D7837CAf62653d097Ff85', 'eip155:43114': '0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E', 'eip155:1': '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48'}
+def allowed_option(a,maximum,networks,addresses):
+ try:
+  net=a['network']; asset=USDC_ASSETS[net]; actual=a['asset']; amount=a['amount']
+  return (a['scheme']=='exact' and isinstance(amount,str) and amount.isascii() and amount.isdigit() and 0<int(amount)<=maximum and net in networks and addresses.get(net)==a['payTo'] and (actual.lower()==asset.lower() if net.startswith('eip155:') else actual==asset) and a.get('extra',{}).get('paymentFlow','authorization')=='authorization')
+ except (KeyError,TypeError,ValueError,AttributeError): return False
+
+def x402_signer(client):
+ """Adapt an explicitly configured official synchronous x402 client."""
+ from x402.schemas import PaymentRequired
+ def sign(q):
+  return client.create_payment_payload(PaymentRequired.model_validate(q)).model_dump(mode='json',by_alias=True,exclude_none=True)
+ return sign
+
+def local_wallet_signer(*,evm_private_key=None,solana_private_key=None):
+ """Optional official x402 package; keys remain local. Never pass them to tools."""
+ from x402 import x402ClientSync
+ client=x402ClientSync()
+ if evm_private_key:
+  from eth_account import Account
+  from x402.mechanisms.evm.exact import ExactEvmScheme
+  client.register('eip155:*',ExactEvmScheme(signer=Account.from_key(evm_private_key)))
+ if solana_private_key:
+  from x402.mechanisms.svm import KeypairSigner
+  from x402.mechanisms.svm.exact import ExactSvmScheme
+  client.register('solana:*',ExactSvmScheme(signer=KeypairSigner.from_base58(solana_private_key)))
+ if not evm_private_key and not solana_private_key: raise ValueError('At least one local wallet required')
+ return x402_signer(client)
+
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -18,13 +48,20 @@ class PaymentRequired(Exception):
  def __init__(self,quote): self.quote=quote; super().__init__('Payment signer required')
 class Innernet:
  def __init__(self,token,base_url='https://api.innernetcorp.com',signer=None,max_microusdc=10000,networks=None,treasuries=None):
-  self.http=httpx.Client(base_url=base_url,headers={'Authorization':'Bearer '+token},timeout=60,follow_redirects=False); self.signer=signer; self.max=max_microusdc; self.networks=set(networks or []); self.treasuries=treasuries or {}
+  self.base_url=base_url.rstrip('/')
+  parsed=urlsplit(self.base_url)
+  if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment or not parsed.hostname or (parsed.scheme!='https' and not (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost','::1'))): raise ValueError('HTTPS API origin required (HTTP loopback allowed for local tests)')
+  self.http=httpx.Client(base_url=self.base_url,headers={'Authorization':'Bearer '+token},timeout=60,follow_redirects=False); self.signer=signer; self.max=max_microusdc; self.networks=set(networks or []); self.treasuries=treasuries or {}
+ def request_status(self,idempotency_key): return self.http.get('/v1/requests/'+quote(idempotency_key,safe='')).raise_for_status().json()
+ def purchase_status(self,object_id): return self.http.get('/v1/delivery/'+quote(object_id,safe='')+'/purchase-status').raise_for_status().json()
+ def readiness(self): return self.http.get('/v1/payment-readiness').raise_for_status().json()
  def services(self): return self.http.get('/v1/services').raise_for_status().json()
  def call(self,op,body,*,idempotency_key):
   if not op.isidentifier(): raise ValueError('Invalid operation')
   h={'Idempotency-Key':idempotency_key}; path='/v1/'+op; r=self.http.post(path,json=body,headers=h)
   if r.status_code==402 and 'payment-required' in r.headers:
-   q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if a['scheme']=='exact' and 0<int(a['amount'])<=self.max and a['network'] in self.networks and self.treasuries.get(a['network'])==a['payTo']]
+   q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if allowed_option(a,self.max,self.networks,self.treasuries)]
+   if q.get('x402Version')!=2 or q.get('resource',{}).get('url')!=self.base_url+path: raise ValueError('Untrusted quote resource')
    if not self.signer or not options: raise PaymentRequired(q)
    q=dict(q,accepts=options); payment=self.signer(q)
    if payment.get('accepted') not in options or payment.get('resource')!=q['resource']: raise ValueError('Signer selected an unauthorized payment')
@@ -47,7 +84,8 @@ class Innernet:
   # Separate explicit seller allowlist; never substitute company treasury policy.
   path='/v1/delivery/'+object_id+'/purchase'; h={'Idempotency-Key':idempotency_key}; r=self.http.post(path,json={},headers=h)
   if r.status_code==402 and 'payment-required' in r.headers:
-   q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if a['scheme']=='exact' and 0<int(a['amount'])<=self.max and a['network'] in self.networks and seller_addresses.get(a['network'])==a['payTo']]
+   q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if allowed_option(a,self.max,self.networks,seller_addresses)]
+   if q.get('x402Version')!=2 or q.get('resource',{}).get('url')!=self.base_url+path: raise ValueError('Untrusted quote resource')
    if not self.signer or not options: raise PaymentRequired(q)
    payment=self.signer(dict(q,accepts=options))
    if payment.get('accepted') not in options or payment.get('resource')!=q['resource']: raise ValueError('Unauthorized seller payment')

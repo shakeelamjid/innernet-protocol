@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from payments import Payments, b64, unb64
 import workflows
 import extras
+import settlement_journal
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -41,6 +42,7 @@ def create_app(path=None,payments=None,dev_token=None):
   with os.fdopen(fd,'wb') as f: f.write(Ed25519PrivateKey.generate().private_bytes_raw())
  key=Ed25519PrivateKey.from_private_bytes(keyfile.read_bytes()); public=base64.b64encode(key.public_key().public_bytes_raw()).decode()
  pay=payments or Payments(); dev=dev_token if dev_token is not None else os.getenv('AGENT_TEST_TOKEN',''); devhash=token(dev) if dev else None
+ if isinstance(pay,Payments) and pay.enabled and devhash: raise ValueError('Disable test bypass before enabling payments')
  origin=os.getenv('AGENT_PUBLIC_URL','https://api.innernetcorp.com').rstrip('/')
  lock=threading.RLock(); db=sqlite3.connect(root/'agents.db',check_same_thread=False); db.row_factory=sqlite3.Row
  db.executescript('''PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
@@ -50,6 +52,7 @@ def create_app(path=None,payments=None,dev_token=None):
  CREATE TABLE IF NOT EXISTS transactions(network TEXT, tx TEXT, PRIMARY KEY(network,tx));'''); db.commit()
  workflows.configure(db)
  extras.configure(db)
+ settlement_journal.configure(db)
  sellers,hooks=extras.config()
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
  def signed(data): return {'record':data,'signature':base64.b64encode(key.sign(canon(data))).decode(),'public_key':public,'algorithm':'Ed25519'}
@@ -108,6 +111,17 @@ def create_app(path=None,payments=None,dev_token=None):
  def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s)) if s['status']=='implemented' else s for s in CAT['services']]}
  @app.get('/v1/networks')
  def networks(): return {'accepts':available(1000)}
+ @app.get('/v1/requests/{idem}')
+ def request_status(idem:str,r:Request):
+  who=owner(r); text(idem,LABEL)
+  with lock:
+   row=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
+   if not row: fail(404,'Request not found')
+   return settlement_journal.status(db,row['object_id'],row['status'],row['result'])
+ @app.get('/v1/payment-readiness')
+ def readiness():
+  if not isinstance(pay,Payments): return {'mode':'test','networks':[]}
+  return pay.readiness()
  @app.get('/v1/receipt-key')
  def receipt_key(): return {'algorithm':'Ed25519','public_key':public}
  @app.get('/.well-known/x402')
@@ -119,7 +133,9 @@ def create_app(path=None,payments=None,dev_token=None):
    if old:
     if old['fingerprint']!=fingerprint: fail(409,'Idempotency key reused with different request')
     if old['status']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))} if old['settlement'] else {})
-    fail(409,'Request pending or settlement uncertain; do not retry with a new key. Contact operator.')
+    recorded=settlement_journal.get(db,old['object_id'])
+    if recorded and recorded['state']=='confirmed': return finish(who,idem,json.loads(recorded['settlement']),json.loads(recorded['requirements']))
+    fail(409,'Request pending or settlement uncertain; check request status, do not use a new key.')
   payload,expires,at,cap=prepare(s,b,who)
   sig=r.headers.get('payment-signature'); p=req=None
   if not bypass:
@@ -152,12 +168,30 @@ def create_app(path=None,payments=None,dev_token=None):
    try: db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)',(who,idem,fingerprint,payhash,obj,'pending',None,None))
    except sqlite3.IntegrityError: fail(409,'Payment already reserved')
    db.execute('INSERT INTO objects VALUES(?,?,?,?,?,?,?,?,?,?,?)',(obj,who,op,s['mode'],json.dumps(payload),expires,at,cap,0,'pending',now))
+   if req: settlement_journal.reserve(db,obj,'service',req,payhash)
   settlement=None
   if not bypass:
    try: settlement=pay.settle(p,req)
-   except Exception: fail(503,'Settlement uncertain; request reserved for operator reconciliation')
-   if settlement.get('success') is not True or settlement.get('network')!=req['network'] or not isinstance(settlement.get('transaction'),str) or not settlement['transaction']: fail(503,'Settlement not confirmed; request reserved for reconciliation')
+   except Exception:
+    with lock,db: settlement_journal.uncertain(db,obj)
+    fail(503,'Settlement uncertain; request reserved for operator reconciliation')
+   if not settlement_journal.valid(settlement,req):
+    with lock,db: settlement_journal.uncertain(db,obj,settlement)
+    fail(503,'Settlement not confirmed; request reserved for reconciliation')
+  if settlement:
+   with lock,db: settlement_journal.confirm(db,obj,settlement)
+  return finish(who,idem,settlement,req)
+ def finish(who,idem,settlement,req):
+  with lock:
+   pending=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
+   if not pending: fail(404,'Request not found')
+   if pending['status']=='done': return JSONResponse(json.loads(pending['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(pending['settlement']))} if pending['settlement'] else {})
+   row=db.execute('SELECT * FROM objects WHERE id=? AND owner=?',(pending['object_id'],who)).fetchone()
+   if not row: fail(503,'Reserved object missing; operator review required')
+   obj=row['id']; op=row['op']; s=OPS[op]; payload=json.loads(row['body']); expires=row['expires']; at=row['available']; cap=row['cap']; fingerprint=pending['fingerprint']; bypass=settlement is None
   with lock,db:
+   current=db.execute('SELECT * FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone()
+   if current['status']=='done': return JSONResponse(json.loads(current['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(current['settlement']))} if current['settlement'] else {})
    if settlement:
     try: db.execute('INSERT INTO transactions VALUES(?,?)',(settlement['network'],settlement['transaction']))
     except sqlite3.IntegrityError: fail(409,'Settlement transaction already used; operator review required')
@@ -176,6 +210,7 @@ def create_app(path=None,payments=None,dev_token=None):
     payload=signed(record); result['proof']=payload
    result['receipt']=signed({'id':obj,'operation':op,'request_sha256':fingerprint,'issued_at':int(time.time()),'amount_microusdc':0 if bypass else s['price_microusdc'],'network':req['network'] if req else 'test','transaction':settlement['transaction'] if settlement else None})
    db.execute("UPDATE objects SET state='active',body=? WHERE id=?",(json.dumps(payload),obj)); db.execute("UPDATE requests SET status='done',settlement=?,result=? WHERE owner=? AND idem=?",(json.dumps(settlement) if settlement else None,json.dumps(result),who,idem))
+   if settlement: settlement_journal.applied(db,obj)
   return JSONResponse(result,headers={'PAYMENT-RESPONSE':b64(settlement)} if settlement else {})
  def route(op):
   def endpoint(body:dict,r:Request): return process(op,body,r)

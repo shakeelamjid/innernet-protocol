@@ -207,3 +207,61 @@ def test_webhook_private_ip_blocked(monkeypatch):
  import socket
  monkeypatch.setattr(extras.socket,'getaddrinfo',lambda *a,**k:[(socket.AF_INET,socket.SOCK_STREAM,6,'',('127.0.0.1',443))])
  with pytest.raises(ValueError): extras.post_https('https://example.com/x',b'{}')
+
+# v0.4 payment safety and recovery.
+def test_confirmation_survives_interrupted_activation(tmp_path,monkeypatch):
+ import settlement_journal as j
+ f=Fake(); c=TestClient(create_app(tmp_path,f,''),raise_server_exceptions=False)
+ orig=j.applied
+ def crash(*args): raise RuntimeError('simulated activation failure')
+ monkeypatch.setattr(j,'applied',crash)
+ h,r=paid(c,'crash-after-confirm'); assert r.status_code==500
+ st=c.get('/v1/requests/crash-after-confirm',headers=hdr()).json(); assert st['payment_status']=='confirmed' and st['retry_same_request']
+ assert c.get('/v1/requests/crash-after-confirm',headers=hdr(B)).status_code==404
+ monkeypatch.setattr(j,'applied',orig)
+ # Restart with the same database and no second facilitator settlement.
+ c=TestClient(create_app(tmp_path,f,'')); r=c.post('/v1/store_encrypted_object',json=BODY,headers=h)
+ assert r.status_code==200,r.text; assert f.settles==1
+ assert c.get('/v1/requests/crash-after-confirm',headers=hdr()).json()['payment_status']=='applied'
+
+def test_uncertain_status_no_rebroadcast(tmp_path):
+ f=Fake(); f.fail=True; c=TestClient(create_app(tmp_path,f,'')); h,r=paid(c,'uncertain-status'); assert r.status_code==503
+ st=c.get('/v1/requests/uncertain-status',headers=hdr()).json(); assert st['payment_status']=='uncertain' and not st['retry_same_request']
+ assert c.post('/v1/store_encrypted_object',json=BODY,headers=h).status_code==409 and f.settles==1
+
+def test_live_payment_gate_and_network_filter(monkeypatch):
+ from payments import Payments
+ import json
+ monkeypatch.setenv('AGENT_TREASURIES_JSON',json.dumps({'eip155:8453':'0x'+'1'*40,'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp':'11111111111111111111111111111111'}))
+ monkeypatch.setenv('AGENT_PAYMENTS_ENABLED','false'); monkeypatch.delenv('AGENT_CDP_KEY_ID',raising=False); monkeypatch.delenv('AGENT_CDP_KEY_SECRET',raising=False)
+ assert Payments().accepts(1000)==[]
+ monkeypatch.setenv('AGENT_PAYMENTS_ENABLED','true'); p=Payments(); monkeypatch.setattr(p,'call',lambda *a:{'kinds':[{'x402Version':2,'scheme':'exact','network':n,'extra':{'feePayer':'11111111111111111111111111111111'}} for n in ASSETS]})
+ assert len(p.accepts(1000))==2; assert p.readiness()['mode']=='configured'
+ assert p.accepts(1000)[0]['extra']['assetTransferMethod']=='eip3009'
+
+def test_sdk_usdc_allowlist():
+ from innernet_agents import allowed_option
+ a=Fake().accepts(1000)[0]; net=a['network']; addresses={net:a['payTo']}
+ assert allowed_option(a,1000,[net],addresses)
+ assert not allowed_option({**a,'asset':'0x'+'2'*40},1000,[net],addresses)
+ assert not allowed_option({**a,'amount':'1001'},1000,[net],addresses)
+ assert not allowed_option({**a,'payTo':'0x'+'2'*40},1000,[net],addresses)
+ assert not allowed_option({**a,'extra':{'paymentFlow':'upfront'}},1000,[net],addresses)
+
+def test_delivery_confirmation_recovery(tmp_path,monkeypatch):
+ import settlement_journal as j
+ from payment_report import report
+ net=list(ASSETS)[0]; addresses={net:'0x'+'2'*40}
+ monkeypatch.setenv('AGENT_DELIVERY_SELLERS_JSON',json.dumps({'seller':{'owner_sha256':digest(A),'addresses':addresses}})); f=Fake(); c=TestClient(create_app(tmp_path,f,A),raise_server_exceptions=False)
+ o=make(c,'create_paid_delivery',{'envelope':ENV,'buyer_sha256':digest(B),'seller_id':'seller','amount_microusdc':5000})['id']; path='/v1/delivery/'+o+'/purchase'
+ q=c.post(path,json={},headers=hdr(B)).json(); h={**hdr(B),'PAYMENT-SIGNATURE':b64({'x402Version':2,'resource':q['resource'],'accepted':q['accepts'][0],'payload':{'signature':'buyer-crash'}})}
+ orig=j.applied
+ def crash(*args): raise RuntimeError('simulated interrupted delivery')
+ monkeypatch.setattr(j,'applied',crash)
+ assert c.post(path,json={},headers=h).status_code==500
+ assert c.get(path+'-status',headers=hdr(B)).json()['payment_status']=='confirmed'
+ assert c.get(path+'-status',headers=hdr(C)).status_code==404
+ assert report(tmp_path/'agents.db')['unresolved'][0]['kind']=='delivery'
+ monkeypatch.setattr(j,'applied',orig)
+ c=TestClient(create_app(tmp_path,f,A)); r=c.post(path,json={},headers=hdr(B)); assert r.status_code==200,r.text; assert r.json()['envelope']==ENV and f.settles==1
+ assert report(tmp_path/'agents.db')['unresolved']==[]

@@ -14,3 +14,5 @@ Example local MCP config (replace paths, use secret injection instead of inline 
 {"mcpServers":{"innernet":{"command":"python","args":["-m","innernet_agents.mcp"],"env":{"INNERNET_API":"https://api.innernetcorp.com","INNERNET_TOKEN":"<local secret>","INNERNET_SIGNER":"your_wallet_module:sign_quote","INNERNET_MAX_MICROUSDC":"10000","INNERNET_NETWORKS":"[\"eip155:8453\"]","INNERNET_TREASURIES":"{}"}}}}
 ```
 The empty treasury map intentionally rejects all payments until a verified destination is configured. No real submissions have been made.
+
+Version 0.4 adds wallet adapters and payment status; see ../PAYMENTS.md. No external package or directory publication has been performed.

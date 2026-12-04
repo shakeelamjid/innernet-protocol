@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from payments import b64, unb64
+import settlement_journal as journal
 MODES={'custody','paid_delivery','webhook'}
 
 def fields(mode):
@@ -86,6 +87,8 @@ def install(app,db,lock,*,owner,fail,text,LABEL,HEX,canon,sha,signed,pay,availab
    if old:
     if old['buyer']!=buyer: fail(404,'Delivery unavailable')
     if old['state']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))})
+    j=journal.get(db,'purchase:'+obj)
+    if j and j['state']=='confirmed': return finish_purchase(obj,buyer,json.loads(j['settlement']),json.loads(j['requirements']))
     fail(409,'Settlement pending; operator reconciliation required')
    row,p=load(obj,'paid_delivery')
    if p['buyer_sha256']!=buyer: fail(404,'Delivery unavailable')
@@ -109,15 +112,37 @@ def install(app,db,lock,*,owner,fail,text,LABEL,HEX,canon,sha,signed,pay,availab
    if db.execute('SELECT 1 FROM requests WHERE payment=?',(ph,)).fetchone() or db.execute('SELECT 1 FROM delivery_purchases WHERE object_id=? OR payment=?',(obj,ph)).fetchone(): fail(409,'Payment already reserved')
    if db.execute('SELECT count(*) FROM delivery_purchases').fetchone()[0]>=2000 or db.execute('SELECT coalesce(sum(length(result)),0) FROM delivery_purchases').fetchone()[0]+len(canon(p['envelope']))+4096>128*1048576: fail(429,'Delivery ledger quota exceeded; contact operator')
    db.execute('INSERT INTO delivery_purchases VALUES(?,?,?,?,?,?,?)',(obj,buyer,idem,ph,'pending',None,None))
+   journal.reserve(db,'purchase:'+obj,'delivery',req,ph)
   try: settlement=pay.settle(pp,req)
-  except Exception: fail(503,'Settlement uncertain; operator reconciliation required')
-  if settlement.get('success') is not True or settlement.get('network')!=req['network'] or not isinstance(settlement.get('transaction'),str) or not settlement['transaction']: fail(503,'Settlement not confirmed; operator reconciliation required')
+  except Exception:
+   with lock,db: journal.uncertain(db,'purchase:'+obj)
+   fail(503,'Settlement uncertain; operator reconciliation required')
+  if not journal.valid(settlement,req):
+   with lock,db: journal.uncertain(db,'purchase:'+obj,settlement)
+   fail(503,'Settlement not confirmed; operator reconciliation required')
+  with lock,db: journal.confirm(db,'purchase:'+obj,settlement)
+  return finish_purchase(obj,buyer,settlement,req)
+ def finish_purchase(obj,buyer,settlement,req):
   with lock,db:
+   old=db.execute('SELECT * FROM delivery_purchases WHERE object_id=? AND buyer=?',(obj,buyer)).fetchone()
+   if not old: fail(404,'Purchase not found')
+   if old['state']=='done': return JSONResponse(json.loads(old['result']),headers={'PAYMENT-RESPONSE':b64(json.loads(old['settlement']))})
+   row=db.execute("SELECT body FROM objects WHERE id=? AND mode='paid_delivery'", (obj,)).fetchone()
+   if not row: fail(503,'Reserved delivery missing; operator review required')
+   p=json.loads(row['body'])
    if db.execute('SELECT 1 FROM transactions WHERE network=? AND tx=?',(req['network'],settlement['transaction'])).fetchone(): fail(409,'Duplicate settlement; operator review required')
    db.execute('INSERT INTO transactions VALUES(?,?)',(req['network'],settlement['transaction']))
    result={'id':obj,'envelope':p['envelope'],'receipt':signed({'id':obj,'buyer':buyer,'amount_microusdc':p['amount_microusdc'],'pay_to':req['payTo'],'network':req['network'],'transaction':settlement['transaction'],'issued_at':int(time.time())})}
    db.execute("UPDATE delivery_purchases SET state='done',settlement=?,result=? WHERE object_id=?",(json.dumps(settlement),json.dumps(result),obj))
+   journal.applied(db,'purchase:'+obj)
   return JSONResponse(result,headers={'PAYMENT-RESPONSE':b64(settlement)})
+ @app.get('/v1/delivery/{obj}/purchase-status')
+ def purchase_status(obj:str,r:Request):
+  buyer=owner(r)
+  with lock:
+   old=db.execute('SELECT * FROM delivery_purchases WHERE object_id=? AND buyer=?',(obj,buyer)).fetchone()
+   if not old: fail(404,'Purchase not found')
+   return journal.status(db,'purchase:'+obj,old['state'],old['result'])
  @app.post('/v1/webhooks/{obj}/events')
  def enqueue(obj:str,b:dict,r:Request):
   who=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL)

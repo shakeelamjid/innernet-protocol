@@ -5,3 +5,6 @@ Install locally with `npm install ./agents/sdk/typescript`. Node 20+. See agents
 Use `client.workflow(id)`, `client.workflowAction(id, action, body, idempotencyKey)`, and `client.resolveIdentity(id)`. Use a dedicated participant token in a separate client. See `agents/WORKFLOWS.md` for the complete operation contract and security limits.
 
 See `agents/EXTRAS.md` for v0.3 custody share access, direct seller purchase with explicit seller address allowlist, and webhook event publishing/status. Threshold splitting is a local Python optional helper or externally supplied interoperable shares; no JS threshold primitive bundled.
+
+## v0.4 wallet adapters
+Use `localWalletSigner({evmPrivateKey,solanaPrivateKey})`, `x402Signer(client)`, or `cdpSigner(account,network)` with explicitly authorized wallets. Optional packages are listed in package.json. See agents/PAYMENTS.md for installation, treasury policies and recovery. Native signing dependencies and live payments have not been verified locally. `requestStatus`, `purchaseStatus` and `readiness` support settlement inspection.

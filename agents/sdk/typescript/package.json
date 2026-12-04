@@ -1,1 +1,43 @@
-{"name":"@innernet/agent-sdk","version":"0.3.0","type":"module","exports":"./index.js","types":"./index.d.ts","engines":{"node":">=20"},"files":["index.js","index.d.ts","README.md"]}
+{
+  "name": "@innernet/agent-sdk",
+  "version": "0.4.0",
+  "type": "module",
+  "exports": "./index.js",
+  "types": "./index.d.ts",
+  "engines": {
+    "node": ">=20"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "@x402/core": "^2.0.0",
+    "@x402/evm": "^2.0.0",
+    "@x402/svm": "^2.0.0",
+    "viem": "^2.0.0",
+    "@solana/kit": "^5.0.0",
+    "@scure/base": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@x402/core": {
+      "optional": true
+    },
+    "@x402/evm": {
+      "optional": true
+    },
+    "@x402/svm": {
+      "optional": true
+    },
+    "viem": {
+      "optional": true
+    },
+    "@solana/kit": {
+      "optional": true
+    },
+    "@scure/base": {
+      "optional": true
+    }
+  }
+}
