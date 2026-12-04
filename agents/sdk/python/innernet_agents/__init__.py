@@ -57,6 +57,19 @@ class Innernet:
  def request_status(self,idempotency_key): return self.http.get('/v1/requests/'+quote(idempotency_key,safe='')).raise_for_status().json()
  def purchase_status(self,object_id): return self.http.get('/v1/delivery/'+quote(object_id,safe='')+'/purchase-status').raise_for_status().json()
  def credit_balance(self): return self.http.get('/v1/credits').raise_for_status().json()
+ def funding_options(self): return self.http.get('/v1/credits/funding-options').raise_for_status().json()
+ def topup_status(self,idempotency_key): return self.http.get('/v1/credits/topups/'+quote(idempotency_key,safe='')).raise_for_status().json()
+ def fund_credits(self,amount_microusdc,*,idempotency_key):
+  if type(amount_microusdc) is not int or not 1000000<=amount_microusdc<=100000000 or amount_microusdc>self.max or not idempotency_key: raise ValueError('Explicit funding amount, idempotency key and sufficient spending limit required')
+  path='/v1/credits/topups'; body={'amount_microusdc':amount_microusdc}; h={'Idempotency-Key':idempotency_key}; r=self.http.post(path,json=body,headers=h)
+  if r.status_code==402 and 'payment-required' in r.headers:
+   q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if allowed_option(a,self.max,self.networks,self.treasuries) and int(a['amount'])==amount_microusdc]
+   if q.get('x402Version')!=2 or q.get('resource',{}).get('url')!=self.base_url+path: raise ValueError('Untrusted funding quote resource')
+   if not self.signer or not options: raise PaymentRequired(q)
+   payment=self.signer(dict(q,accepts=options))
+   if payment.get('accepted') not in options or payment.get('resource')!=q['resource']: raise ValueError('Unauthorized funding payment')
+   h['PAYMENT-SIGNATURE']=base64.b64encode(json.dumps(payment).encode()).decode(); r=self.http.post(path,json=body,headers=h)
+  return r.raise_for_status().json()
  def agent_card(self): return self.http.get('/.well-known/agent-card.json').raise_for_status().json()
  def a2a_call(self,op,body,*,idempotency_key):
   message={'jsonrpc':'2.0','id':str(uuid.uuid4()),'method':'message/send','params':{'message':{'kind':'message','role':'user','messageId':str(uuid.uuid4()),'parts':[{'kind':'data','data':{'operation':op,'arguments':body,'idempotency_key':idempotency_key}}]}}}

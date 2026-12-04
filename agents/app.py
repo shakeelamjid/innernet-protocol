@@ -9,7 +9,7 @@ from payments import Payments, b64, unb64
 import workflows
 import extras
 import settlement_journal
-import access, credits, discovery as discovery_meta
+import access, credits, funding, discovery as discovery_meta
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -56,6 +56,7 @@ def create_app(path=None,payments=None,dev_token=None):
  extras.configure(db)
  settlement_journal.configure(db)
  credits.configure(db)
+ funding.configure(db)
  oauth=access.OAuth(origin)
  sellers,hooks=extras.config()
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
@@ -103,12 +104,12 @@ def create_app(path=None,payments=None,dev_token=None):
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
  @app.middleware('http')
  async def limits(r,call_next):
-  if r.url.path in ('/mcp','/a2a') and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
+  if (r.url.path in ('/mcp','/a2a') or r.url.path.startswith('/mcp/funding')) and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
   if r.method=='POST':
    size=r.headers.get('content-length')
    if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
    if int(size)>MAX_BODY: return JSONResponse({'detail':'Body too large'},413)
-  if oauth.client and r.url.path=='/mcp':
+  if oauth.client and (r.url.path=='/mcp' or r.url.path.startswith('/mcp/funding')):
    raw=r.headers.get('authorization','').removeprefix('Bearer ')
    try: r.state.oauth_owner,r.state.scopes=await __import__('starlette.concurrency',fromlist=['run_in_threadpool']).run_in_threadpool(oauth.verify,raw)
    except HTTPException as e:
@@ -122,7 +123,7 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/v1/credits')
  def credit_status(r:Request):
   who=owner(r)
-  with lock: return {'owner':who,'balance_microusdc':credits.balance(db,who),'type':'operator-funded service allowance'}
+  with lock: return {'owner':who,'balance_microusdc':credits.balance(db,who),'type':'nontransferable service allowance'}
  @app.get('/healthz')
  def health(): return {'ok':True,'version':CAT['version'],'test_mode':bool(devhash)}
  @app.get('/v1/services')
@@ -185,7 +186,7 @@ def create_app(path=None,payments=None,dev_token=None):
    for scope,params,limit,countlim in [('owner=?',(who,),8*MAX,2000),('1=1',(),128*MAX,20000)]:
     count,size=db.execute('SELECT count(*),coalesce(sum(length(body)),0) FROM objects WHERE '+scope,params).fetchone()
     if count>=countlim or size+len(canon(payload))>limit: fail(429,'Storage quota exceeded')
-   if payhash and db.execute('SELECT 1 FROM delivery_purchases WHERE payment=?',(payhash,)).fetchone(): fail(409,'Payment already reserved')
+   if payhash and (db.execute('SELECT 1 FROM delivery_purchases WHERE payment=?',(payhash,)).fetchone() or db.execute('SELECT 1 FROM credit_topups WHERE payment=?',(payhash,)).fetchone()): fail(409,'Payment already reserved')
    if s['mode']=='grant':
     target=db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(payload['object_id'],who,now)).fetchone()
     if not target or target['mode'] in ('once','grant','schedule','proof','audit') or target['mode'] in workflows.MODES|extras.MODES: fail(404,'Shareable object not found')
@@ -349,6 +350,18 @@ def create_app(path=None,payments=None,dev_token=None):
    else: return err(-32602,'Unknown tool')
    return ok({'content':[{'type':'text','text':json.dumps(result)}]})
   return err(-32601,'Method not found')
+ recover_topups=funding.install(app,db,lock,owner=owner,fail=fail,text=text,LABEL=LABEL,canon=canon,sha=sha,signed=signed,pay=pay,available=available,origin=origin)
+ @app.on_event('startup')
+ def recover_confirmed():
+  # Only locally recorded successful confirmations; never invoke settle here.
+  recover_topups()
+  with lock:
+   rows=db.execute("SELECT r.owner,r.idem,j.settlement,j.requirements FROM requests r JOIN settlement_journal j ON r.object_id=j.id WHERE r.status='pending' AND j.state='confirmed'").fetchall()
+  for row in rows:
+   try: finish(row['owner'],row['idem'],json.loads(row['settlement']),json.loads(row['requirements']))
+   except Exception:
+    import logging
+    logging.getLogger('innernet.recovery').exception('Confirmed service activation failed; operator review required')
  import a2a_gateway
  a2a_gateway.install(app,origin,OPS,schema,process,owner,credit_status)
  return app

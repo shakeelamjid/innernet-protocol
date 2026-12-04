@@ -12,6 +12,9 @@ export function x402Signer(client:{createPaymentPayload:(q:Quote)=>Promise<Payme
 export function cdpSigner(account:{signX402Payment:(q:Quote,index:number)=>Promise<PaymentPayload>},network:string):(q:Quote)=>Promise<PaymentPayload>;
 export function localWalletSigner(options:{evmPrivateKey?:string,solanaPrivateKey?:string}):Promise<(q:Quote)=>Promise<PaymentPayload>>;
 export class Innernet {
+ fundingOptions():Promise<any>;
+ topupStatus(idempotencyKey:string):Promise<any>;
+ fundCredits(amountMicrousdc:number,idempotencyKey:string):Promise<any>;
 storeEncryptedObject(body:Record<string,unknown>,idempotencyKey:string):Promise<any>;
 storeAgentMemory(body:Record<string,unknown>,idempotencyKey:string):Promise<any>;
 saveAgentState(body:Record<string,unknown>,idempotencyKey:string):Promise<any>;

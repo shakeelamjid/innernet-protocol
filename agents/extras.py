@@ -109,7 +109,7 @@ def install(app,db,lock,*,owner,fail,text,LABEL,HEX,canon,sha,signed,pay,availab
   # Reserve in shared payment replay ledger before settlement. Prevent revocation once reserved.
   with lock,db:
    load(obj,'paid_delivery')
-   if db.execute('SELECT 1 FROM requests WHERE payment=?',(ph,)).fetchone() or db.execute('SELECT 1 FROM delivery_purchases WHERE object_id=? OR payment=?',(obj,ph)).fetchone(): fail(409,'Payment already reserved')
+   if db.execute('SELECT 1 FROM credit_topups WHERE payment=?',(ph,)).fetchone() or db.execute('SELECT 1 FROM requests WHERE payment=?',(ph,)).fetchone() or db.execute('SELECT 1 FROM delivery_purchases WHERE object_id=? OR payment=?',(obj,ph)).fetchone(): fail(409,'Payment already reserved')
    if db.execute('SELECT count(*) FROM delivery_purchases').fetchone()[0]>=2000 or db.execute('SELECT coalesce(sum(length(result)),0) FROM delivery_purchases').fetchone()[0]+len(canon(p['envelope']))+4096>128*1048576: fail(429,'Delivery ledger quota exceeded; contact operator')
    db.execute('INSERT INTO delivery_purchases VALUES(?,?,?,?,?,?,?)',(obj,buyer,idem,ph,'pending',None,None))
    journal.reserve(db,'purchase:'+obj,'delivery',req,ph)
