@@ -10,6 +10,7 @@ import workflows
 import extras
 import settlement_journal
 import access, credits, funding, discovery as discovery_meta
+import operations, guard
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -104,12 +105,12 @@ def create_app(path=None,payments=None,dev_token=None):
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
  @app.middleware('http')
  async def limits(r,call_next):
-  if (r.url.path in ('/mcp','/a2a') or r.url.path.startswith('/mcp/funding')) and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
+  if (r.url.path in ('/mcp','/a2a') or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))) and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
   if r.method=='POST':
    size=r.headers.get('content-length')
    if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
    if int(size)>MAX_BODY: return JSONResponse({'detail':'Body too large'},413)
-  if oauth.client and (r.url.path=='/mcp' or r.url.path.startswith('/mcp/funding')):
+  if oauth.client and (r.url.path=='/mcp' or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))):
    raw=r.headers.get('authorization','').removeprefix('Bearer ')
    try: r.state.oauth_owner,r.state.scopes=await __import__('starlette.concurrency',fromlist=['run_in_threadpool']).run_in_threadpool(oauth.verify,raw)
    except HTTPException as e:
@@ -364,4 +365,6 @@ def create_app(path=None,payments=None,dev_token=None):
     logging.getLogger('innernet.recovery').exception('Confirmed service activation failed; operator review required')
  import a2a_gateway
  a2a_gateway.install(app,origin,OPS,schema,process,owner,credit_status)
+ operations.install(app,db,lock,root,owner)
+ app.add_middleware(guard.Guard,max_body=MAX_BODY)
  return app

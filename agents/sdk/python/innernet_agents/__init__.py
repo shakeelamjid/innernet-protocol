@@ -56,6 +56,8 @@ class Innernet:
   self.http=httpx.Client(base_url=self.base_url,headers={'Authorization':'Bearer '+token},timeout=60,follow_redirects=False); self.signer=signer; self.max=max_microusdc; self.networks=set(networks or []); self.treasuries=treasuries or {}
  def request_status(self,idempotency_key): return self.http.get('/v1/requests/'+quote(idempotency_key,safe='')).raise_for_status().json()
  def purchase_status(self,object_id): return self.http.get('/v1/delivery/'+quote(object_id,safe='')+'/purchase-status').raise_for_status().json()
+ def credit_history(self,limit=50,before=0):
+  return self.http.get('/v1/credits/history',params={'limit':limit,'before':before}).raise_for_status().json()
  def credit_balance(self): return self.http.get('/v1/credits').raise_for_status().json()
  def funding_options(self): return self.http.get('/v1/credits/funding-options').raise_for_status().json()
  def topup_status(self,idempotency_key): return self.http.get('/v1/credits/topups/'+quote(idempotency_key,safe='')).raise_for_status().json()

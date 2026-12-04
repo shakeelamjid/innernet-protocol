@@ -10,3 +10,6 @@ See `agents/EXTRAS.md` for v0.3 custody share access, direct seller purchase wit
 Use `localWalletSigner({evmPrivateKey,solanaPrivateKey})`, `x402Signer(client)`, or `cdpSigner(account,network)` with explicitly authorized wallets. Optional packages are listed in package.json. See agents/PAYMENTS.md for installation, treasury policies and recovery. Native signing dependencies and live payments have not been verified locally. `requestStatus`, `purchaseStatus` and `readiness` support settlement inspection.
 
 0.5.0: All 30 named creation methods, `billing: "credit"`, `creditBalance()`, `agentCard()` and `a2aCall()` are included. Credits require operator allocation. A2A supports synchronous v0.3 messages only.
+
+## Credit history (v0.7.0)
+`await client.creditHistory(50, 0)` returns newest-first owner-scoped ledger entries and a `next_cursor`; pass that cursor as the second argument to continue. Do not count top-ups and usage twice as revenue.
