@@ -12,7 +12,7 @@ def main():
   try:
    m=json.loads(line); ident=m.get('id'); method=m.get('method'); p=m.get('params',{})
    if 'id' not in m: continue
-   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.2.0'}}
+   if method=='initialize': result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-sdk','version':'0.3.0'}}
    elif method=='ping': result={}
    elif method=='tools/list':
     result={'tools':[]}
@@ -28,6 +28,8 @@ def main():
     args=dict(p['arguments']); name=p['name']
     if name=='innernet_get_workflow': out=c.workflow(args['id'])
     elif name=='innernet_resolve_identity': out=c.resolve_identity(args['id'])
+    elif name=='innernet_get_custody_share': out=c.custody_share(args['id'])
+    elif name=='innernet_get_webhook_events': out=c.webhook_events(args['id'])
     elif name=='innernet_workflow_action':
      if args['action'] not in ('append','close','accept','complete','check_in'): raise ValueError('Restricted action')
      out=c.workflow_action(args['id'],args['action'],args['body'],idempotency_key=args['idempotency_key'])

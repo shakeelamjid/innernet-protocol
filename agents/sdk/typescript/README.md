@@ -3,3 +3,5 @@ Install locally with `npm install ./agents/sdk/typescript`. Node 20+. See agents
 
 ### Workflows (0.2.0)
 Use `client.workflow(id)`, `client.workflowAction(id, action, body, idempotencyKey)`, and `client.resolveIdentity(id)`. Use a dedicated participant token in a separate client. See `agents/WORKFLOWS.md` for the complete operation contract and security limits.
+
+See `agents/EXTRAS.md` for v0.3 custody share access, direct seller purchase with explicit seller address allowlist, and webhook event publishing/status. Threshold splitting is a local Python optional helper or externally supplied interoperable shares; no JS threshold primitive bundled.

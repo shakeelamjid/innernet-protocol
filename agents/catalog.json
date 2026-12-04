@@ -1,5 +1,5 @@
 {
-  "version": "0.2.0",
+  "version": "0.3.0",
   "services": [
     {
       "id": 1,
@@ -150,10 +150,10 @@
       "name": "Multi-Party Key Custody",
       "operation": "create_multi_party_custody",
       "price_microusdc": 20000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "custody",
+      "description": "Distribute individually client-encrypted threshold key shares to distinct participant capabilities; split and reconstruct locally.",
+      "path": "/v1/create_multi_party_custody"
     },
     {
       "id": 15,
@@ -304,10 +304,10 @@
       "name": "Payment-Gated Digital Delivery",
       "operation": "create_paid_delivery",
       "price_microusdc": 10000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "paid_delivery",
+      "description": "Create buyer-specific encrypted delivery with direct USDC settlement to an operator-approved seller; requires configured seller and live payment validation.",
+      "path": "/v1/create_paid_delivery"
     },
     {
       "id": 29,
@@ -326,10 +326,10 @@
       "name": "Persistent Webhooks & Event Notifications",
       "operation": "register_persistent_webhook",
       "price_microusdc": 5000,
-      "status": "planned",
-      "mode": null,
-      "description": "Planned service; not callable in this release.",
-      "path": null
+      "status": "implemented",
+      "mode": "webhook",
+      "description": "Register an operator-approved HTTPS destination and queue signed digest events with durable retries; explicit event submission.",
+      "path": "/v1/register_persistent_webhook"
     }
   ]
 }

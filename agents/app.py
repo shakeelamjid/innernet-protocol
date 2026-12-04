@@ -7,6 +7,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from payments import Payments, b64, unb64
 import workflows
+import extras
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
 MAX=1_048_576; MAX_BODY=1_410_000; MAX_TTL=30*86400
@@ -48,6 +49,8 @@ def create_app(path=None,payments=None,dev_token=None):
  CREATE TABLE IF NOT EXISTS requests(owner TEXT, idem TEXT, fingerprint TEXT, payment TEXT UNIQUE, object_id TEXT, status TEXT, settlement TEXT, result TEXT, PRIMARY KEY(owner,idem));
  CREATE TABLE IF NOT EXISTS transactions(network TEXT, tx TEXT, PRIMARY KEY(network,tx));'''); db.commit()
  workflows.configure(db)
+ extras.configure(db)
+ sellers,hooks=extras.config()
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
  def signed(data): return {'record':data,'signature':base64.b64encode(key.sign(canon(data))).decode(),'public_key':public,'algorithm':'Ed25519'}
  def available(amount):
@@ -56,6 +59,7 @@ def create_app(path=None,payments=None,dev_token=None):
  def prepare(s,b,who):
   if not isinstance(b,dict): fail(422,'JSON object required')
   mode=s['mode']; now=int(time.time()); ttl=integer(b.get('ttl_seconds',86400),60,MAX_TTL); cap=None; at=now
+  if mode in extras.MODES: return extras.prepare(mode,b,now,ttl,who,text=text,HEX=HEX,LABEL=LABEL,integer=integer,ciphertext=ciphertext,fail=fail,sellers=sellers,hooks=hooks)
   if mode in workflows.MODES: return workflows.prepare(mode,b,now,ttl,who,text=text,HEX=HEX,integer=integer,ciphertext=ciphertext,fail=fail)
   if mode in ('proof','audit'):
    if set(b)-{'sha256','ttl_seconds'}: fail(422,'Only a digest and TTL are accepted')
@@ -77,7 +81,9 @@ def create_app(path=None,payments=None,dev_token=None):
  def schema(s):
   mode=s['mode']; props={'ttl_seconds':{'type':'integer','minimum':60,'maximum':MAX_TTL,'default':86400}}; req=[]
   def field(n,v): props[n]=v; req.append(n)
-  if mode in workflows.MODES:
+  if mode in extras.MODES:
+   for n,v in extras.fields(mode).items(): field(n,v)
+  elif mode in workflows.MODES:
    for n,v in workflows.fields(mode).items(): field(n,v)
   elif mode in ('proof','audit'): field('sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
   elif mode=='grant': field('object_id',{'type':'string','pattern':'^[0-9a-f]{64}$'}); field('capability_sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
@@ -133,14 +139,15 @@ def create_app(path=None,payments=None,dev_token=None):
   obj=secrets.token_hex(32); payhash=sha(canon([req['network'],p['payload']])) if p else None
   with lock,db:
    if db.execute('SELECT 1 FROM requests WHERE owner=? AND idem=?',(who,idem)).fetchone(): fail(409,'Concurrent request; retry same key')
-   db.execute("DELETE FROM objects WHERE expires<=? AND state='active' AND mode NOT IN ('audit','proof')",(now,))
+   db.execute("DELETE FROM objects WHERE expires<=? AND state='active' AND mode NOT IN ('audit','proof') AND NOT EXISTS (SELECT 1 FROM delivery_purchases d WHERE d.object_id=objects.id AND d.state='pending')",(now,))
    db.execute('DELETE FROM workflow_events WHERE NOT EXISTS (SELECT 1 FROM objects o WHERE o.id=workflow_events.object_id)',())
    for scope,params,limit,countlim in [('owner=?',(who,),8*MAX,2000),('1=1',(),128*MAX,20000)]:
     count,size=db.execute('SELECT count(*),coalesce(sum(length(body)),0) FROM objects WHERE '+scope,params).fetchone()
     if count>=countlim or size+len(canon(payload))>limit: fail(429,'Storage quota exceeded')
+   if payhash and db.execute('SELECT 1 FROM delivery_purchases WHERE payment=?',(payhash,)).fetchone(): fail(409,'Payment already reserved')
    if s['mode']=='grant':
     target=db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(payload['object_id'],who,now)).fetchone()
-    if not target or target['mode'] in ('once','grant','schedule','proof','audit') or target['mode'] in workflows.MODES: fail(404,'Shareable object not found')
+    if not target or target['mode'] in ('once','grant','schedule','proof','audit') or target['mode'] in workflows.MODES|extras.MODES: fail(404,'Shareable object not found')
     expires=min(expires,target['expires'])
    try: db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?)',(who,idem,fingerprint,payhash,obj,'pending',None,None))
    except sqlite3.IntegrityError: fail(409,'Payment already reserved')
@@ -158,6 +165,9 @@ def create_app(path=None,payments=None,dev_token=None):
    if s['mode'] in workflows.MODES: result['workflow_path']='/v1/workflows/'+obj
    if s['mode'] in workflows.DECISION: result['approval_path']='/approve/'+obj
    if s['mode']=='identity': result['identity_path']='/v1/identities/'+obj
+   if s['mode']=='custody': result['share_path']='/v1/custody/'+obj+'/share'
+   if s['mode']=='paid_delivery': result['purchase_path']='/v1/delivery/'+obj+'/purchase'
+   if s['mode']=='webhook': result['events_path']='/v1/webhooks/'+obj+'/events'
    if cap: result['redeem_path']='/v1/redeem/'+obj
    if s['mode'] in ('proof','audit'):
     record={'id':obj,'operation':op,'sha256':payload['sha256'],'issued_at':int(time.time()),'owner':who}
@@ -182,6 +192,7 @@ def create_app(path=None,payments=None,dev_token=None):
  def fetch(who,obj):
   return db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(obj,who,int(time.time()))).fetchone()
  can_redeem,get_workflow,workflow_action,resolve_identity=workflows.install(app,db,lock,owner=owner,text=text,LABEL=LABEL,fail=fail,ciphertext=ciphertext,signed=signed,canon=canon,sha=sha,fetch=fetch)
+ custody_share,publish_event,webhook_status=extras.install(app,db,lock,owner=owner,fail=fail,text=text,LABEL=LABEL,HEX=HEX,canon=canon,sha=sha,signed=signed,pay=pay,available=available,origin=origin,hooks=hooks,sellers=sellers)
  def view(row): return {'id':row['id'],'operation':row['op'],'data':json.loads(row['body']),'expires_at':row['expires']}
  @app.get('/v1/objects/{obj}')
  def read(obj:str,r:Request):
@@ -211,8 +222,9 @@ def create_app(path=None,payments=None,dev_token=None):
   with lock,db:
    row=fetch(who,obj)
    if not row: fail(404,'Object not found')
+   if row['mode']=='paid_delivery' and db.execute('SELECT 1 FROM delivery_purchases WHERE object_id=?',(obj,)).fetchone(): fail(409,'Purchased or reserved delivery cannot be revoked')
    if row['mode'] in ('audit','proof'): fail(409,'Signed evidence cannot be deleted via this endpoint')
-   db.execute('DELETE FROM workflow_events WHERE object_id=?',(obj,)); db.execute('DELETE FROM objects WHERE id=?',(obj,)); return {'revoked':True}
+   db.execute('DELETE FROM webhook_queue WHERE object_id=?',(obj,)); db.execute('DELETE FROM workflow_events WHERE object_id=?',(obj,)); db.execute('DELETE FROM objects WHERE id=?',(obj,)); return {'revoked':True}
  @app.post('/v1/redeem/{obj}')
  def redeem(obj:str,r:Request):
   cap=token(r.headers.get('authorization','').removeprefix('Bearer ')); now=int(time.time())
@@ -225,6 +237,7 @@ def create_app(path=None,payments=None,dev_token=None):
    if row['mode']=='once': db.execute('UPDATE objects SET used=1 WHERE id=?',(obj,))
    return view(row)
  followups=[{'name':'innernet_get_workflow','description':'Read an authorized workflow and its visible events. Use your configured owner or participant capability.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_resolve_identity','description':'Resolve a self-asserted Ed25519 agent identity by ID; not real-world identity verification.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_workflow_action','description':'Append encrypted data, close a collection, accept or complete a task, or extend an armed check-in. Approval and signature actions are excluded; use explicit authorized interfaces.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'},'action':{'enum':['append','close','accept','complete','check_in']},'body':{'type':'object'}},'required':['id','action','body'],'additionalProperties':False}}]
+ followups += [{'name':'innernet_get_custody_share','description':'Retrieve only the encrypted key share assigned to the calling capability. Decrypt locally.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}, {'name':'innernet_get_webhook_events','description':'List delivery status for an owned webhook subscription.','inputSchema':{'type':'object','properties':{'id':{'type':'string','pattern':'^[0-9a-f]{64}$'}},'required':['id'],'additionalProperties':False}}]
  @app.get('/v1/workflow-tools')
  def workflow_tools(): return {'tools':followups}
  @app.get('/mcp')
@@ -247,6 +260,8 @@ def create_app(path=None,payments=None,dev_token=None):
      obj=text(args.get('id'),HEX)
      if name=='innernet_get_workflow': result=get_workflow(obj,r)
      elif name=='innernet_resolve_identity': result=resolve_identity(obj)
+     elif name=='innernet_get_custody_share': result=custody_share(obj,r)
+     elif name=='innernet_get_webhook_events': result=webhook_status(obj,r)
      else:
       if args.get('action') not in ('append','close','accept','complete','check_in') or not isinstance(args.get('body'),dict): fail(422,'Invalid or restricted workflow action')
       result=workflow_action(obj,args['action'],args['body'],r)

@@ -19,8 +19,8 @@ class Fake:
 @pytest.fixture
 def dev(tmp_path): return TestClient(create_app(tmp_path,Fake(),A))
 def test_catalog(dev):
- c=dev.get('/v1/services').json(); assert len(c['services'])==30; assert len(OPS)==27
- assert dev.post('/v1/create_paid_delivery',json={},headers=hdr()).status_code==404
+ c=dev.get('/v1/services').json(); assert len(c['services'])==30; assert len(OPS)==30
+ assert dev.post('/v1/create_paid_delivery',json={},headers=hdr()).status_code==422
  assert dev.get('/healthz').json()['test_mode']
 def test_storage_and_replay(dev):
  r=dev.post('/v1/store_encrypted_object',json=BODY,headers=hdr()); assert r.status_code==200,r.text
@@ -61,7 +61,7 @@ def test_uncertain_settlement(tmp_path):
  f=Fake(); f.fail=True; c=TestClient(create_app(tmp_path,f,'')); h,r=paid(c,'uncertain'); assert r.status_code==503
  assert c.post('/v1/store_encrypted_object',json=BODY,headers=h).status_code==409; assert f.settles==1
 def test_mcp(dev):
- r=dev.post('/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/list'}); assert r.status_code==200; assert len(r.json()['result']['tools'])==31
+ r=dev.post('/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/list'}); assert r.status_code==200; assert len(r.json()['result']['tools'])==36
  r=dev.post('/mcp',json={'jsonrpc':'2.0','id':2,'method':'tools/call','params':{'name':'innernet_store_encrypted_object','arguments':BODY}},headers=hdr()); assert not r.json()['result'].get('isError'),r.text
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -158,3 +158,52 @@ def test_paid_workflow_and_migration(tmp_path):
  # Reopen existing data directory; additive schema is idempotent.
  c2=TestClient(create_app(tmp_path,f,'')); assert len(get(c2,o).json()['events'])==1
  assert c2.post(path,json=body,headers=h).json()==r.json(); assert f.settles==1
+
+import extras
+
+def test_custody(dev):
+ o=make(dev,'create_multi_party_custody',{'threshold':2,'shares':[{'participant_sha256':digest(B),'envelope':ENV},{'participant_sha256':digest(C),'envelope':encrypt(b'other share',KEY)}]})['id']; path='/v1/custody/'+o+'/share'
+ assert dev.get(path,headers=hdr(A)).status_code==404
+ assert dev.get(path,headers=hdr(B)).json()['envelope']==ENV
+ assert decrypt(dev.get(path,headers=hdr(C)).json()['envelope'],KEY)==b'other share'
+ assert dev.get('/v1/objects/'+o,headers=hdr(B)).status_code==404
+ assert dev.post('/v1/grant_temporary_access',json={'object_id':o,'capability_sha256':digest(C)},headers=hdr(idem='custody-bypass')).status_code==404
+ assert dev.post('/v1/create_multi_party_custody',json={'threshold':3,'shares':[{'participant_sha256':digest(B),'envelope':ENV},{'participant_sha256':digest(C),'envelope':ENV}]},headers=hdr(idem='invalid-custody')).status_code==422
+
+def test_threshold_round_trip():
+ pytest.importorskip('Crypto.Protocol.SecretSharing')
+ from innernet_agents import split_key,recover_key
+ shares=split_key(KEY,3,5); assert recover_key([shares[0],shares[2],shares[4]],3)==KEY
+ with pytest.raises(ValueError): recover_key(shares[:2],3)
+ with pytest.raises(ValueError): recover_key([shares[0]]*3,3)
+
+@pytest.mark.parametrize('chain',[0,1])
+def test_delivery(tmp_path,monkeypatch,chain):
+ addresses={list(ASSETS)[0]:'0x'+'2'*40,list(ASSETS)[1]:'22222222222222222222222222222222'}
+ monkeypatch.setenv('AGENT_DELIVERY_SELLERS_JSON',json.dumps({'seller':{'owner_sha256':digest(A),'addresses':addresses}})); f=Fake(); c=TestClient(create_app(tmp_path,f,A))
+ o=make(c,'create_paid_delivery',{'envelope':ENV,'buyer_sha256':digest(B),'seller_id':'seller','amount_microusdc':5000})['id']; path='/v1/delivery/'+o+'/purchase'
+ assert c.post(path,json={},headers=hdr(C)).status_code==404
+ assert c.get('/v1/objects/'+o,headers=hdr(B)).status_code==404
+ r=c.post(path,json={},headers=hdr(B)); assert r.status_code==402; q=r.json(); req=q['accepts'][chain]; assert req['payTo']==addresses[req['network']]
+ h={**hdr(B),'PAYMENT-SIGNATURE':b64({'x402Version':2,'resource':q['resource'],'accepted':req,'payload':{'signature':'buyer-payment'}})}
+ r=c.post(path,json={},headers=h); assert r.status_code==200,r.text; assert r.json()['envelope']==ENV; assert f.settles==1
+ assert c.post(path,json={},headers=hdr(B)).json()==r.json(); assert f.settles==1
+ assert c.delete('/v1/objects/'+o,headers=hdr(A)).status_code==409
+ assert c.post(path,json={},headers=hdr(C)).status_code==404
+
+def test_webhook(tmp_path,monkeypatch):
+ monkeypatch.setenv('AGENT_WEBHOOK_DESTINATIONS_JSON',json.dumps({'callback':{'owner_sha256':digest(A),'url':'https://example.com/callback'}})); app=create_app(tmp_path,Fake(),A); c=TestClient(app)
+ o=make(c,'register_persistent_webhook',{'destination_id':'callback','ttl_seconds':600})['id']; path='/v1/webhooks/'+o+'/events'; body={'event':'task_done','sha256':'a'*64}
+ assert c.post(path,json=body,headers=hdr(B)).status_code==404
+ r=c.post(path,json=body,headers=hdr(A)); assert r.status_code==200; assert c.post(path,json=body,headers=hdr(A)).json()==r.json()
+ assert c.post(path,json={**body,'event':'different'},headers=hdr(A)).status_code==409
+ calls=[]
+ def send(url,body): calls.append((url,json.loads(body))); return len(calls)>1
+ monkeypatch.setattr(extras,'post_https',send); app.state.webhook_tick(); status=c.get(path,headers=hdr()).json()['events'][0]; assert status['attempts']==1 and status['state']=='queued'
+ now=int(time.time()); monkeypatch.setattr(extras.time,'time',lambda:now+31); app.state.webhook_tick(); status=c.get(path,headers=hdr()).json()['events'][0]; assert status['state']=='delivered' and status['attempts']==2; assert calls[0]==calls[1]
+ assert verify_record(calls[0][1],c.get('/v1/receipt-key').json()['public_key'])['sha256']=='a'*64
+
+def test_webhook_private_ip_blocked(monkeypatch):
+ import socket
+ monkeypatch.setattr(extras.socket,'getaddrinfo',lambda *a,**k:[(socket.AF_INET,socket.SOCK_STREAM,6,'',('127.0.0.1',443))])
+ with pytest.raises(ValueError): extras.post_https('https://example.com/x',b'{}')

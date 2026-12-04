@@ -1,3 +1,5 @@
+> v0.3.0 note: the three services previously described as planned now have staging entry points; see [EXTRAS.md](EXTRAS.md) for configuration and limitations.
+
 # Agent workflows — 0.2.0
 
 Incremental upgrade from the supplied 0.1.0 protocol and website deltas. 27 of 30 catalog services now have staging implementations. Existing REST operation names, agent database, receipt key, payment gateway, Send and provider economics are unchanged. The new `workflow_events` table is created automatically on startup. Back up `/data` (including `agents.db`, WAL-safe backup and `receipt.key`) before redeploying. Run a single worker as before. Do not enable live payments until reconciliation, security and facilitator validation are complete.

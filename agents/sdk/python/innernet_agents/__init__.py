@@ -40,4 +40,31 @@ class Innernet:
   return self.http.post('/v1/workflows/'+object_id+'/actions/'+action,json=body,headers={'Idempotency-Key':idempotency_key}).raise_for_status().json()
  def resolve_identity(self,object_id): return self.http.get('/v1/identities/'+object_id).raise_for_status().json()
  def workflow_tools(self): return self.http.get('/v1/workflow-tools').raise_for_status().json()['tools']
+ def custody_share(self,object_id): return self.http.get('/v1/custody/'+object_id+'/share').raise_for_status().json()
+ def webhook_events(self,object_id): return self.http.get('/v1/webhooks/'+object_id+'/events').raise_for_status().json()
+ def publish_event(self,object_id,event,digest,*,idempotency_key): return self.http.post('/v1/webhooks/'+object_id+'/events',json={'event':event,'sha256':digest},headers={'Idempotency-Key':idempotency_key}).raise_for_status().json()
+ def purchase_delivery(self,object_id,*,idempotency_key,seller_addresses):
+  # Separate explicit seller allowlist; never substitute company treasury policy.
+  path='/v1/delivery/'+object_id+'/purchase'; h={'Idempotency-Key':idempotency_key}; r=self.http.post(path,json={},headers=h)
+  if r.status_code==402 and 'payment-required' in r.headers:
+   q=json.loads(base64.b64decode(r.headers['payment-required'])); options=[a for a in q['accepts'] if a['scheme']=='exact' and 0<int(a['amount'])<=self.max and a['network'] in self.networks and seller_addresses.get(a['network'])==a['payTo']]
+   if not self.signer or not options: raise PaymentRequired(q)
+   payment=self.signer(dict(q,accepts=options))
+   if payment.get('accepted') not in options or payment.get('resource')!=q['resource']: raise ValueError('Unauthorized seller payment')
+   h['PAYMENT-SIGNATURE']=base64.b64encode(json.dumps(payment).encode()).decode(); r=self.http.post(path,json={},headers=h)
+  return r.raise_for_status().json()
  def close(self): self.http.close()
+
+# Optional vetted threshold primitive, installed with innernet-agent-sdk[custody].
+# Two independent 128-bit Shamir secrets encode a 256-bit AES key.
+def split_key(key,threshold,count):
+ from Crypto.Protocol.SecretSharing import Shamir
+ raw=base64.b64decode(key,validate=True)
+ if len(raw)!=32 or not 2<=threshold<=count<=16: raise ValueError('Invalid AES key or threshold')
+ a=Shamir.split(threshold,count,raw[:16]); b=Shamir.split(threshold,count,raw[16:])
+ return [base64.b64encode(bytes([i])+x+y).decode() for (i,x),(j,y) in zip(a,b)]
+def recover_key(shares,threshold):
+ from Crypto.Protocol.SecretSharing import Shamir
+ rows=[base64.b64decode(s,validate=True) for s in shares]
+ if not 2<=threshold<=len(rows)<=16 or any(len(r)!=33 or not 1<=r[0]<=16 for r in rows) or len({r[0] for r in rows})!=len(rows): raise ValueError('Insufficient or invalid shares')
+ return base64.b64encode(Shamir.combine([(r[0],r[1:17]) for r in rows])+Shamir.combine([(r[0],r[17:]) for r in rows])).decode()
