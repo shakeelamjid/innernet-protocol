@@ -21,7 +21,7 @@ def body(mode='pilot',rev='initial',**kw):return {'revision':rev,'mode':mode,'tr
 def test_private_and_public_gate(monkeypatch,tmp_path):
  c=setup(monkeypatch,tmp_path)
  assert c.get('/ops/control').status_code==401
- assert c.post('/ops/control',headers=auth(),json=body('public',approve_public=True)).status_code==422
+ assert c.post('/ops/control',headers=auth(),json=body('public')).status_code==422
  assert c.post('/ops/control',headers=auth(),json=body(approve_treasury=False)).status_code==422
  assert c.post('/ops/control',headers=auth(),json=body(treasuries={BASE:'0x'+'0'*40})).status_code==422
  r=c.post('/ops/control',headers=auth(),json=body());assert r.status_code==200,r.text
@@ -33,8 +33,8 @@ def test_private_and_public_gate(monkeypatch,tmp_path):
  assert c.post('/v1/store_encrypted_object',headers=hdr(token),json=BODY).status_code==402
  assert c.post('/v1/credits/topups',headers=hdr(B),json={'amount_microusdc':1000000}).status_code==403
  assert c.get('/.well-known/x402').json()['resources']==[]
- assert c.post('/ops/control',headers=auth(),json=body('public',p['revision'],approve_public=True)).status_code==409
- monkeypatch.setattr(lc,'verify_networks',lambda *a:{BASE:{'treasury':T[BASE],'transaction':'mock','checked_at':1}})
+ assert c.post('/ops/control',headers=auth(),json=body('public',p['revision'])).status_code==422
+ monkeypatch.setattr(lc,'verify_networks',lambda *a:pytest.fail('Direct launch must not run a pilot gate'))
  r=c.post('/ops/control',headers=auth(),json=body('public',p['revision'],approve_public=True,registration=True,prices={OP:7000},disabled=['store_encrypted_object']));assert r.status_code==200,r.text
  c=TestClient(create_app(tmp_path,Fake(),''));assert c.get('/v1/status').json()['mode']=='public';assert c.get('/v1/store_encrypted_object').status_code==503
  assert c.post('/v1/store_encrypted_object',headers=hdr(),json=BODY).status_code==503
@@ -44,6 +44,7 @@ def test_private_and_public_gate(monkeypatch,tmp_path):
 def test_public_proxy_hides_admin(monkeypatch,tmp_path):
  setup(monkeypatch,tmp_path);a=create_app(tmp_path,Fake(),'');h=FastAPI();c=TestClient(AgentRoute(h,'https://innernetcorp.com',transport=httpx.ASGITransport(app=a)),base_url='https://innernetcorp.com')
  assert c.get(PREFIX+'/ops/control',headers=auth()).status_code==404
+ assert c.get(PREFIX+'/ops/control/live',headers=auth()).status_code==404
  assert c.post(PREFIX+'/ops/control/probe',headers=auth(),json={}).status_code==404
  assert c.get(PREFIX+'/v1/status').status_code==200
 
@@ -81,3 +82,36 @@ def test_bridge_uses_private_token(monkeypatch,tmp_path):
   assert str(r.url)=='http://127.0.0.1:8081/ops/control/probe';assert r.headers['authorization']=='Bearer '+OPS_TOKEN;assert 'cookie' not in r.headers
   return httpx.Response(200,json={'ok':True})
  r=asyncio.run(m.call_agent('POST','/probe',{'treasuries':T},transport=httpx.MockTransport(fake)));assert r.status_code==200 and OPS_TOKEN not in r.body.decode()
+
+
+def test_direct_launch_partial_facilitator_support(monkeypatch,tmp_path):
+ c=setup(monkeypatch,tmp_path)
+ other='eip155:137';t={**T,other:'0x'+'2'*40}
+ monkeypatch.setattr(lc,'probe',lambda t:{'ok':True,'networks':[BASE],'credentials_present':True})
+ monkeypatch.setattr(lc,'verify_networks',lambda *a:pytest.fail('Pilot check should not run'))
+ b=body('public',approve_public=True);b['treasuries']=t
+ r=c.post('/ops/control',headers=auth(),json=b);assert r.status_code==200,r.text
+ p=lc.load(tmp_path);assert p['mode']=='public' and p['pilot_sha256']=='' and p['treasuries']==t and p['supported_at_apply']==[BASE]
+
+def test_live_private_and_safe(monkeypatch,tmp_path):
+ c=setup(monkeypatch,tmp_path)
+ assert c.get('/ops/control/live').status_code==401
+ assert c.get('/v1/services?secret=NOT_LOGGED',headers=hdr()).status_code==200
+ assert c.get('/v1/requests/SECRET_PATH',headers=hdr()).status_code==404
+ r=c.get('/ops/control/live',headers=auth());assert r.status_code==200,r.text
+ assert 'NOT_LOGGED' not in r.text and 'SECRET_PATH' not in r.text and A not in r.text and OPS_TOKEN not in r.text
+ d=r.json();assert d['stats']['inquiries']==1 and d['stats']['requests']==2
+ assert all(e['endpoint'] in ('/v1/services','/v1/requests/{idem}','/v1/requests/{key}','/v1/requests/{redacted}','/v1/requests/{idempotency_key}') for e in d['events']),d['events']
+
+
+def test_live_applied_journal(monkeypatch,tmp_path):
+ from payments import b64
+ c=setup(monkeypatch,tmp_path)
+ h=hdr(A,'live-journal');data={'sha256':'b'*64}
+ q=c.post('/v1/'+OP,headers=h,json=data).json()
+ signed={'x402Version':2,'resource':q['resource'],'accepted':q['accepts'][0],'payload':{'signature':'NOT_TELEMETRY'}}
+ assert c.post('/v1/'+OP,headers={**h,'PAYMENT-SIGNATURE':b64(signed)},json=data).status_code==200
+ r=c.get('/ops/control/live',headers=auth());assert r.status_code==200,r.text
+ d=r.json();assert d['totals']['service']==5000 and d['totals']['applied_count']==1
+ assert d['payments'][0]['state']=='applied' and d['payments'][0]['operation']==OP
+ assert d['stats']['quotes']==1 and 'NOT_TELEMETRY' not in r.text and 'live-journal' not in r.text

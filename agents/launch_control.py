@@ -5,6 +5,7 @@ from fastapi import HTTPException,Request
 from payments import Payments,ASSETS
 from reconcile import RPC,evidence,SOL
 from ops_report import report
+from live_activity import snapshot
 FILENAME='launch-policy.json'
 RPCS={'eip155:8453':'https://mainnet.base.org',SOL:'https://api.mainnet-beta.solana.com','eip155:137':'https://polygon-rpc.com','eip155:42161':'https://arb1.arbitrum.io/rpc','eip155:10':'https://mainnet.optimism.io','eip155:43114':'https://api.avax.network/ext/bc/C/rpc','eip155:1':'https://ethereum-rpc.publicnode.com'}
 def load(root):
@@ -71,6 +72,10 @@ def install(app,root,db,lock,ops,pay,policy):
  @app.get('/ops/control',include_in_schema=False)
  def read(r:Request):
   authorize(r);p=current();return {'saved':{k:v for k,v in p.items() if k!='pilot_sha256'},'active':state(),'pilot_configured':bool(p['pilot_sha256']),'services':[{'operation':s['operation'],'name':s['name'],'price_microusdc':s['price_microusdc']} for s in ops.values()],'supported_networks':list(ASSETS),'finance':report(Path(root)/'agents.db')}
+ @app.get('/ops/control/live',include_in_schema=False)
+ def live(r:Request):
+  authorize(r)
+  return {**snapshot(Path(root)/'agents.db',ops),'active':state(),'configured_networks':list((policy or {}).get('treasuries',getattr(pay,'treasuries',{}))),'facilitator_networks_at_apply':(policy or {}).get('supported_at_apply',[])}
  @app.post('/ops/control/probe',include_in_schema=False)
  def check(body:dict,r:Request):
   authorize(r)
@@ -90,14 +95,15 @@ def install(app,root,db,lock,ops,pay,policy):
    except ValueError as e:raise HTTPException(422,str(e))
    pilot=old['pilot_sha256'];new_token=None
    if mode=='pilot' and (not pilot or body.get('rotate_pilot') is True):new_token=secrets.token_urlsafe(32);pilot=hashlib.sha256(new_token.encode()).hexdigest()
-   verified={}
+   # Pilot evidence is retained as historical metadata, never an activation gate.
+   verified={n:v for n,v in old.get('verified',{}).items() if pilot==old['pilot_sha256'] and n in treasuries and v.get('treasury')==treasuries[n]}
+   supported=[]
    if mode!='off':
     if not treasuries or body.get('approve_treasury') is not True:raise HTTPException(422,'Explicit treasury approval required')
     result=probe(treasuries)
-    if not result['ok'] or set(result['networks'])!=set(treasuries):raise HTTPException(409,{'message':'Facilitator does not support every selected network','probe':result})
-   if mode=='public':
-    if not pilot or body.get('approve_public') is not True:raise HTTPException(422,'Pilot and explicit public launch approval required')
-    verified=verify_networks(db,lock,treasuries,pilot)
-    if set(verified)!=set(treasuries):raise HTTPException(409,{'message':'Finalized applied pilot payment required per selected treasury','verified_networks':list(verified)})
-   p={'revision':secrets.token_hex(12),'mode':mode,'treasuries':treasuries,'pilot_sha256':pilot,'topups':topups,'registration':registration,'prices':prices,'disabled':sorted(set(disabled)),'verified':verified,'updated_at':int(time.time())}
+    supported=sorted(set(result.get('networks',[])) & set(treasuries))
+    if not result['ok'] or not supported:raise HTTPException(409,{'message':'No selected network supported by facilitator','probe':result})
+    if mode=='pilot' and set(supported)!=set(treasuries):raise HTTPException(409,{'message':'Facilitator does not support every selected pilot network','probe':result})
+   if mode=='public' and body.get('approve_public') is not True:raise HTTPException(422,'Explicit public launch approval required')
+   p={'revision':secrets.token_hex(12),'mode':mode,'treasuries':treasuries,'pilot_sha256':pilot,'topups':topups,'registration':registration,'prices':prices,'disabled':sorted(set(disabled)),'verified':verified,'supported_at_apply':supported,'updated_at':int(time.time())}
    save(root,p);return {'saved':True,'revision':p['revision'],'restart':'agent process only','pilot_token':new_token,'warning':'Save pilot token securely; shown once. Wait for active revision.'}

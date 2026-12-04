@@ -10,7 +10,7 @@ import workflows
 import extras
 import settlement_journal
 import access, credits, funding, discovery as discovery_meta
-import operations, guard, accounts_portal, launch_control
+import operations, guard, accounts_portal, launch_control, live_activity
 from copy import deepcopy
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
@@ -72,6 +72,7 @@ def create_app(path=None,payments=None,dev_token=None):
  credits.configure(db)
  funding.configure(db)
  accounts_portal.configure(db)
+ live_activity.init(db)
  oauth=access.OAuth(origin)
  sellers,hooks=extras.config()
  app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.', servers=[{'url':origin}], docs_url=None if embedded else '/docs', redoc_url=None if embedded else '/redoc')
@@ -415,4 +416,5 @@ def create_app(path=None,payments=None,dev_token=None):
  accounts_portal.install(app,db,lock)
  launch_control.install(app,root,db,lock,OPS,pay,policy)
  app.add_middleware(guard.Guard,max_body=MAX_BODY)
+ app.add_middleware(live_activity.Activity,path=root/"agents.db",ops=tuple(OPS),key=hashlib.sha256(b"innernet-activity-v1"+keyfile.read_bytes()).digest())
  return app

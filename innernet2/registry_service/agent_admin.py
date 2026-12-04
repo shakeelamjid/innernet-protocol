@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse
 
 async def call_agent(method,action,body=None,*,transport=None):
-    if (method,action) not in {('GET',''),('POST',''),('POST','/probe')}:
+    if (method,action) not in {('GET',''),('GET','/live'),('POST',''),('POST','/probe')}:
         raise HTTPException(404,'Unknown operator action')
     if os.getenv('AGENT_EMBEDDED_ENABLED','true').lower() not in ('1','true','yes'):
         raise HTTPException(503,'Embedded agent service disabled')

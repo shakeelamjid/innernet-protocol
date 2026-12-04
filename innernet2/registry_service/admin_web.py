@@ -121,6 +121,12 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
         guard(request)
         return await call_agent("GET", "")
 
+    @app.get(P + "/api/admin/agents/control/live")
+    async def agent_control_live(request: Request):
+        admin_session(request)
+        guard(request)
+        return await call_agent("GET", "/live")
+
     @app.post(P + "/api/admin/agents/control/probe")
     async def agent_control_probe(request: Request):
         admin_session(request)
