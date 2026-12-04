@@ -8,7 +8,7 @@ def main():
   mod,name=os.environ['INNERNET_SIGNER'].split(':',1); signer=getattr(importlib.import_module(mod),name)
  elif os.getenv('INNERNET_EVM_PRIVATE_KEY') or os.getenv('INNERNET_SOLANA_PRIVATE_KEY'):
   signer=local_wallet_signer(evm_private_key=os.getenv('INNERNET_EVM_PRIVATE_KEY'),solana_private_key=os.getenv('INNERNET_SOLANA_PRIVATE_KEY'))
- c=Innernet(os.environ['INNERNET_TOKEN'],base_url=os.getenv('INNERNET_API','https://api.innernetcorp.com'),signer=signer,max_microusdc=int(os.getenv('INNERNET_MAX_MICROUSDC','10000')),networks=json.loads(os.getenv('INNERNET_NETWORKS','[]')),treasuries=json.loads(os.getenv('INNERNET_TREASURIES','{}')),billing=os.getenv('INNERNET_BILLING','x402'))
+ c=Innernet(os.environ['INNERNET_TOKEN'],base_url=os.getenv('INNERNET_API','https://innernetcorp.com/registry/agent-api'),signer=signer,max_microusdc=int(os.getenv('INNERNET_MAX_MICROUSDC','10000')),networks=json.loads(os.getenv('INNERNET_NETWORKS','[]')),treasuries=json.loads(os.getenv('INNERNET_TREASURIES','{}')),billing=os.getenv('INNERNET_BILLING','x402'))
  for line in sys.stdin:
   ident=None
   try:

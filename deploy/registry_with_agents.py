@@ -61,7 +61,7 @@ def main():
     registry = [sys.executable, '-m', 'innernet2.registry_service', *sys.argv[1:]]
     if not enabled:
         os.execv(sys.executable, registry)
-    agents = ['/opt/innernet-agents/bin/python', '-m', 'uvicorn', 'main:app', '--host', '0.0.0.0', '--port', '8081', '--workers', '1', '--no-access-log']
+    agents = ['/opt/innernet-agents/bin/python', '-m', 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', '8081', '--workers', '1', '--no-access-log']
     return supervise(registry, agents, agent_cwd='/app/agents')
 
 if __name__ == '__main__':

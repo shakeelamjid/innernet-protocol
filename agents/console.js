@@ -1,7 +1,8 @@
 'use strict';
 const $=id=>document.getElementById(id);let credential='';let working=false;
-const config=JSON.stringify({mcpServers:{innernet:{command:'innernet-mcp',env:{INNERNET_TOKEN:'REPLACE_WITH_AGENT_KEY',INNERNET_BILLING:'credit'}}}},null,2);$('config').textContent=config;
-async function api(path,method='GET',body,auth=true){const headers={};if(auth)headers.Authorization='Bearer '+credential;if(body!==undefined)headers['Content-Type']='application/json';const r=await fetch(path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error'});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Request failed: '+r.status);return data;}
+const base=new URL('./',location.href);
+const config=JSON.stringify({mcpServers:{innernet:{command:'innernet-mcp',env:{INNERNET_API:base.href.replace(/\/$/,''),INNERNET_TOKEN:'REPLACE_WITH_AGENT_KEY',INNERNET_BILLING:'credit'}}}},null,2);$('config').textContent=config;
+async function api(path,method='GET',body,auth=true){const headers={};if(auth)headers.Authorization='Bearer '+credential;if(body!==undefined)headers['Content-Type']='application/json';const r=await fetch(new URL(path.replace(/^\//,''),base),{method,headers,body:body===undefined?undefined:JSON.stringify(body),cache:'no-store',credentials:'omit',redirect:'error'});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==='string'?data.detail:'Request failed: '+r.status);return data;}
 function run(fn){return async()=>{if(working)return;working=true;$('status').textContent='';try{await fn()}catch(e){$('status').textContent=e.message}finally{working=false}}}
 function show(secret){$('secret').textContent=secret;$('result').hidden=false}
 function hide(){$('secret').textContent='';$('result').hidden=true}

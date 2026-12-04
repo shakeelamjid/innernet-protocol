@@ -9,7 +9,7 @@ Environment variables (server-side secrets in Coolify, never committed):
 
 | Variable | Value |
 |---|---|
-| `AGENT_PUBLIC_URL` | `https://api.innernetcorp.com` (or exact deployed HTTPS origin) |
+| `AGENT_PUBLIC_URL` | `https://innernetcorp.com/registry/agent-api` (or exact deployed HTTPS origin) |
 | `AGENT_PAYMENTS_ENABLED` | `false` until approved staging smoke testing; `true` only for controlled paid testing |
 | `AGENT_FACILITATOR` | `https://api.cdp.coinbase.com/platform/v2/x402` or your explicitly trusted HTTPS facilitator |
 | `AGENT_CDP_KEY_ID` | CDP API key ID for the official facilitator |

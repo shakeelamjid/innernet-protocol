@@ -52,6 +52,9 @@ def create_app(path=None,payments=None,dev_token=None):
  pay=payments or Payments(); dev=dev_token if dev_token is not None else os.getenv('AGENT_TEST_TOKEN',''); devhash=token(dev) if dev else None
  if isinstance(pay,Payments) and pay.enabled and devhash: raise ValueError('Disable test bypass before enabling payments')
  origin=os.getenv('AGENT_PUBLIC_URL','https://api.innernetcorp.com').rstrip('/')
+ from urllib.parse import urlsplit
+ u=urlsplit(origin); browser_origin=u.scheme+'://'+u.netloc; embedded=bool(u.path)
+
  lock=threading.RLock(); db=sqlite3.connect(root/'agents.db',check_same_thread=False); db.row_factory=sqlite3.Row
  db.executescript('''PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
  CREATE TABLE IF NOT EXISTS objects(id TEXT PRIMARY KEY, owner TEXT, op TEXT, mode TEXT, body TEXT, expires INTEGER, available INTEGER, cap TEXT, used INTEGER DEFAULT 0, state TEXT, created INTEGER);
@@ -66,7 +69,12 @@ def create_app(path=None,payments=None,dev_token=None):
  accounts_portal.configure(db)
  oauth=access.OAuth(origin)
  sellers,hooks=extras.config()
- app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.')
+ app=FastAPI(title='INNERNET Agent Services',version=CAT['version'],description='Independent agent data services. Preview: no CPU/GPU, no provider storage.', servers=[{'url':origin}], docs_url=None if embedded else '/docs', redoc_url=None if embedded else '/redoc')
+ if embedded:
+  @app.get('/docs',include_in_schema=False)
+  def embedded_docs():
+   from fastapi.responses import HTMLResponse
+   return HTMLResponse('<!doctype html><meta charset=utf-8><title>INNERNET API reference</title><h1>INNERNET API reference</h1><p><a href="./openapi.json">OpenAPI schema</a> · <a href="./v1/services">Service catalog</a> · <a href="./console">Agent Console</a></p>',headers={'Content-Security-Policy':"default-src 'none'; base-uri 'none'; frame-ancestors 'none'"})
  def signed(data): return {'record':data,'signature':base64.b64encode(key.sign(canon(data))).decode(),'public_key':public,'algorithm':'Ed25519'}
  def available(amount):
   try: return pay.accepts(amount)
@@ -111,7 +119,7 @@ def create_app(path=None,payments=None,dev_token=None):
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
  @app.middleware('http')
  async def limits(r,call_next):
-  if (r.url.path in ('/mcp','/a2a','/a2a/v1') or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))) and r.headers.get('origin') not in (None,origin): return JSONResponse({'detail':'Origin not allowed'},403)
+  if (r.url.path in ('/mcp','/a2a','/a2a/v1') or r.url.path.startswith(('/mcp/funding','/mcp/credits/'))) and r.headers.get('origin') not in (None,browser_origin): return JSONResponse({'detail':'Origin not allowed'},403)
   if r.method=='POST':
    size=r.headers.get('content-length')
    if size is None or not size.isdigit(): return JSONResponse({'detail':'Content-Length required'},411)
@@ -255,6 +263,8 @@ def create_app(path=None,payments=None,dev_token=None):
    if s['mode']=='paid_delivery': result['purchase_path']='/v1/delivery/'+obj+'/purchase'
    if s['mode']=='webhook': result['events_path']='/v1/webhooks/'+obj+'/events'
    if cap: result['redeem_path']='/v1/redeem/'+obj
+   for k,v in list(result.items()):
+    if k.endswith('_path'): result[k[:-5]+'_url']=origin+v
    if s['mode'] in ('proof','audit'):
     record={'id':obj,'operation':op,'sha256':payload['sha256'],'issued_at':int(time.time()),'owner':who}
     if s['mode']=='audit':

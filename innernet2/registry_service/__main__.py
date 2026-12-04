@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import sys
+from pathlib import Path
 
 import uvicorn
 
@@ -17,7 +20,14 @@ def main() -> None:
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     settings = Settings.from_env()
-    uvicorn.run(create_app(settings), host=args.host, port=args.port, proxy_headers=settings.trust_proxy,
+    app = create_app(settings)
+    if os.getenv("AGENT_EMBEDDED_ENABLED", "false").lower() in ("1", "true", "yes"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy"))
+        # The installed package may resolve under site-packages; deployment path is explicit.
+        sys.path.insert(0, "/app/deploy")
+        from agent_route import AgentRoute
+        app = AgentRoute(app, settings.origin)
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=settings.trust_proxy,
                 forwarded_allow_ips="*" if settings.trust_proxy else None, server_header=False)
 
 

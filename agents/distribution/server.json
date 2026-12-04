@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "com.innernetcorp/agent-services",
   "description": "Encrypted agent data exchange, memory, approval, identity and proof services.",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "repository": {
     "url": "https://github.com/shakeelamjid/innernet-protocol",
     "source": "github"
@@ -10,7 +10,7 @@
   "remotes": [
     {
       "type": "streamable-http",
-      "url": "https://api.innernetcorp.com/mcp"
+      "url": "https://innernetcorp.com/registry/agent-api/mcp"
     }
   ]
 }

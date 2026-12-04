@@ -15,6 +15,7 @@ def backup(source, destination):
    src.backup(dst)
    if dst.execute('PRAGMA integrity_check').fetchone()[0]!='ok': raise ValueError('Backup integrity check failed')
   shutil.copyfile(source/'receipt.key',staging/'receipt.key')
+  if (source/'ops.token').is_file(): shutil.copyfile(source/'ops.token',staging/'ops.token')
   for f in staging.iterdir(): f.chmod(0o600)
   staging.rename(destination)
  except BaseException:

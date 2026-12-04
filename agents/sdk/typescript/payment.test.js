@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Innernet,USDC_ASSETS,cdpSigner} from './index.js';
-const net='eip155:8453',payTo='0x'+'1'.repeat(40),resource={url:'https://api.innernetcorp.com/v1/store_agent_memory'},option={network:net,payTo,asset:USDC_ASSETS[net],scheme:'exact',amount:'3000',extra:{}};
+const net='eip155:8453',payTo='0x'+'1'.repeat(40),resource={url:'https://innernetcorp.com/registry/agent-api/v1/store_agent_memory'},option={network:net,payTo,asset:USDC_ASSETS[net],scheme:'exact',amount:'3000',extra:{}};
 test('quote allowlist, treasury, amount and resource guard',async()=>{
  const original=globalThis.fetch;let signs=0;
  try{

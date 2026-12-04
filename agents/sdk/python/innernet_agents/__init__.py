@@ -47,10 +47,10 @@ def verify_record(record,pinned_public_key):
 class PaymentRequired(Exception):
  def __init__(self,quote): self.quote=quote; super().__init__('Payment signer required')
 class Innernet:
- def __init__(self,token,base_url='https://api.innernetcorp.com',signer=None,max_microusdc=10000,networks=None,treasuries=None,billing="x402"):
+ def __init__(self,token,base_url='https://innernetcorp.com/registry/agent-api',signer=None,max_microusdc=10000,networks=None,treasuries=None,billing="x402"):
   self.base_url=base_url.rstrip('/')
   parsed=urlsplit(self.base_url)
-  if parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment or not parsed.hostname or (parsed.scheme!='https' and not (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost','::1'))): raise ValueError('HTTPS API origin required (HTTP loopback allowed for local tests)')
+  if parsed.username or parsed.password or parsed.path not in ('','/registry/agent-api') or parsed.query or parsed.fragment or not parsed.hostname or (parsed.scheme!='https' and not (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost','::1'))): raise ValueError('HTTPS API origin required (HTTP loopback allowed for local tests)')
   if billing not in ('x402','credit'): raise ValueError('Invalid billing mode')
   self.billing=billing
   self.http=httpx.Client(base_url=self.base_url,headers={'Authorization':'Bearer '+token},timeout=60,follow_redirects=False); self.signer=signer; self.max=max_microusdc; self.networks=set(networks or []); self.treasuries=treasuries or {}

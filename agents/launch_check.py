@@ -33,4 +33,6 @@ def check(root,online=False):
  add('disk_space',root.exists() and shutil.disk_usage(root).free>=1024**3,'At least 1 GiB free on data filesystem')
  return {'checks':checks,'all_checks_pass':all(x['ok'] for x in checks),'live_settlement_verified':False,'note':'Preflight is not a certification. Optional service integrations are included as checklist items.'}
 if __name__=='__main__':
+ from runtime_config import configure
+ configure()
  p=argparse.ArgumentParser();p.add_argument('--data',default=os.getenv('AGENT_DATA','/data'));p.add_argument('--online',action='store_true');a=p.parse_args();r=check(a.data,a.online);print(json.dumps(r,indent=2));raise SystemExit(0 if r['all_checks_pass'] else 1)

@@ -61,4 +61,6 @@ def scan(path,urls,rpc_factory=RPC,limit=100):
    except Exception:out.append({**base,'status':'evidence_unavailable','network':net})
  return {'generated_at':int(time.time()),'read_only':True,'warning':'Matching funds do not establish binding to an authorization. Never auto-credit or rebroadcast unresolved payments.','items':out}
 if __name__=='__main__':
+ from runtime_config import configure
+ configure()
  p=argparse.ArgumentParser();p.add_argument('--db',default=str(Path(os.getenv('AGENT_DATA','/data'))/'agents.db'));p.add_argument('--limit',type=int,default=100);a=p.parse_args();print(json.dumps(scan(a.db,json.loads(os.getenv('AGENT_RPC_URLS_JSON') or '{}'),limit=max(1,min(1000,a.limit))),indent=2))

@@ -11,7 +11,7 @@ Use `GET /v1/services` as canonical service manifest. Publish only implemented, 
 
 Example local MCP config (replace paths, use secret injection instead of inline values):
 ```json
-{"mcpServers":{"innernet":{"command":"python","args":["-m","innernet_agents.mcp"],"env":{"INNERNET_API":"https://api.innernetcorp.com","INNERNET_TOKEN":"<local secret>","INNERNET_SIGNER":"your_wallet_module:sign_quote","INNERNET_MAX_MICROUSDC":"10000","INNERNET_NETWORKS":"[\"eip155:8453\"]","INNERNET_TREASURIES":"{}"}}}}
+{"mcpServers":{"innernet":{"command":"python","args":["-m","innernet_agents.mcp"],"env":{"INNERNET_API":"https://innernetcorp.com/registry/agent-api","INNERNET_TOKEN":"<local secret>","INNERNET_SIGNER":"your_wallet_module:sign_quote","INNERNET_MAX_MICROUSDC":"10000","INNERNET_NETWORKS":"[\"eip155:8453\"]","INNERNET_TREASURIES":"{}"}}}}
 ```
 The empty treasury map intentionally rejects all payments until a verified destination is configured. No real submissions have been made.
 

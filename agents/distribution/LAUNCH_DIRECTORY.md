@@ -1,6 +1,6 @@
 # Directory and package publication — operator checklist
 
-No listings or package names have been claimed. Test the deployed service first. Use the exact remote URL `https://api.innernetcorp.com/mcp`, versioned server.json, and public catalog, not the retired compute gateway. Check current publisher instructions before using them.
+No listings or package names have been claimed. Test the deployed service first. Use the exact remote URL `https://innernetcorp.com/registry/agent-api/mcp`, versioned server.json, and public catalog, not the retired compute gateway. Check current publisher instructions before using them.
 
 | Target | Submission asset / action |
 | --- | --- |

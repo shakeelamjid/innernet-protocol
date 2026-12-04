@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 [project]
 name = "innernet-agent-sdk"
-version = "1.0.0rc1"
+version = "1.0.0rc2"
 requires-python = ">=3.10"
 dependencies = ["httpx>=0.28,<1", "cryptography>=44,<50"]
 

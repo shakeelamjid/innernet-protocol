@@ -1,7 +1,7 @@
 {
   "note": "Templates only. Verify host-specific config and inject secrets outside chat. OAuth remote clients require configured external issuer and funded allowance.",
-  "mcpServers": {"innernet": {"command": "innernet-mcp", "args": [], "env": {"INNERNET_API": "https://api.innernetcorp.com", "INNERNET_TOKEN": "<inject-local-secret>", "INNERNET_BILLING": "credit"}}},
-  "remote": {"url": "https://api.innernetcorp.com/mcp", "transport": "streamable-http"},
-  "a2a": {"agentCard": "https://api.innernetcorp.com/.well-known/agent-card.json"},
-  "openapi": "https://api.innernetcorp.com/openapi.json"
+  "mcpServers": {"innernet": {"command": "innernet-mcp", "args": [], "env": {"INNERNET_API": "https://innernetcorp.com/registry/agent-api", "INNERNET_TOKEN": "<inject-local-secret>", "INNERNET_BILLING": "credit"}}},
+  "remote": {"url": "https://innernetcorp.com/registry/agent-api/mcp", "transport": "streamable-http"},
+  "a2a": {"agentCard": "https://innernetcorp.com/registry/agent-api/.well-known/agent-card.json"},
+  "openapi": "https://innernetcorp.com/registry/agent-api/openapi.json"
 }

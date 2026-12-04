@@ -17,15 +17,14 @@ RUN python -m venv /opt/innernet-agents \
     && /opt/innernet-agents/bin/python -m pip install --no-cache-dir -r /tmp/innernet-agent-requirements.txt \
     && rm /tmp/innernet-agent-requirements.txt
 COPY agents/*.py agents/catalog.json agents/console.html agents/console.js agents/console.css /app/agents/
-COPY deploy/registry_with_agents.py /app/deploy/registry_with_agents.py
+COPY deploy/registry_with_agents.py deploy/agent_route.py /app/deploy/
 USER 10001:10001
 ENV INNERNET_REGISTRY_DB=/var/lib/innernet-registry/registry.db \
     INNERNET_REGISTRY_KEY_FILE=/var/lib/innernet-registry/registry_ed25519 \
     AGENT_DATA=/var/lib/innernet-registry/agents \
     AGENT_EMBEDDED_ENABLED=true \
-    AGENT_PUBLIC_URL=https://api.innernetcorp.com \
     PYTHONUNBUFFERED=1
-EXPOSE 8080 8081
+EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8080/registry/healthz', timeout=4).status == 200 else 1)"
 ENTRYPOINT ["python", "/app/deploy/registry_with_agents.py"]
