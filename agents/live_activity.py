@@ -47,7 +47,7 @@ def init(db):
       CREATE INDEX IF NOT EXISTS activity_journal_updated ON settlement_journal(updated DESC,id DESC);
     ''')
     columns={r[1] for r in db.execute('PRAGMA table_info(activity_events)')}
-    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER'}.items():
+    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','rpc_error_code':'INTEGER'}.items():
         if name not in columns:db.execute(f'ALTER TABLE activity_events ADD COLUMN {name} {kind}')
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS activity_call_id ON activity_events(call_id)')
     # Rows left open by a previous process are not successful requests.
@@ -118,8 +118,9 @@ class Activity:
             self.dropped+=1;self.health['dropped_writes']=self.dropped
             if self.dropped==1 or self.dropped%100==0:LOG.warning('Activity write failed; dropped events=%d',self.dropped)
     def update(self,call_id,fields):
-        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent'}
+        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','rpc_error_code'}
         fields={k:v for k,v in fields.items() if k in allowed}
+        if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32600,-32601,-32602,-32020,-32022):fields.pop('rpc_error_code')
         if not fields:return
         fields['updated_ms']=int(time.time()*1000)
         self._write('UPDATE activity_events SET '+','.join(k+'=?' for k in fields)+' WHERE call_id=?',(*fields.values(),call_id))

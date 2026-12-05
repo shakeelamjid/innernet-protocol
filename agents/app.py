@@ -10,7 +10,7 @@ import workflows
 import extras
 import settlement_journal
 import access, credits, funding, discovery as discovery_meta
-import operations, guard, accounts_portal, launch_control, live_activity, mcp_wire
+import operations, guard, accounts_portal, launch_control, live_activity, mcp_wire, mcp_metadata
 from copy import deepcopy
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
@@ -414,13 +414,15 @@ def create_app(path=None,payments=None,dev_token=None):
  def mcp(body:dict,r:Request):
   method=body.get('method'); ident=body.get('id'); params=body.get('params',{})
   if body.get('jsonrpc')!='2.0' or not isinstance(method,str) or ('id' in body and not mcp_wire.valid_id(ident)):
+   live_activity.note(r,rpc_error_code=-32600)
    return JSONResponse({'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Invalid request'}},400)
   if isinstance(method,str) and method in ('initialize','ping','tools/list','server/discover'):live_activity.note(r,operation='MCP '+method)
   if not isinstance(params,dict):
+   live_activity.note(r,rpc_error_code=-32602)
    return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}},400)
   try: modern=mcp_wire.modern_request(method,params,r.headers)
   except mcp_wire.WireError as e:
-   live_activity.note(r,app_status=400)
+   live_activity.note(r,app_status=400,rpc_error_code=e.code)
    return JSONResponse(e.payload(ident),400)
   if 'id' not in body:
    if not modern and method.startswith('notifications/'):return Response(status_code=202)
@@ -429,7 +431,7 @@ def create_app(path=None,payments=None,dev_token=None):
   instructions='Call innernet_onboarding for free connection and funding guidance. Managed write keys debit credits; direct wallet x402 execution uses REST. Persist idempotency keys and encrypt data locally.'
   def ok(result):return {'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)}
   def err(code,msg,status=400):
-   live_activity.note(r,app_status=status)
+   live_activity.note(r,app_status=status,rpc_error_code=code)
    body={'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
    return JSONResponse(body,404 if code==-32601 else 400) if modern else body
   if method=='server/discover':return ok(mcp_wire.discover(instructions))
@@ -440,7 +442,7 @@ def create_app(path=None,payments=None,dev_token=None):
    managed=getattr(r.state,'managed_key',None)
    read_only=bool(managed and managed['scope']=='read') or bool(getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes)
    creation=[] if read_only else [{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC. Managed write keys use credits; direct wallet x402 uses REST. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items() if service_availability(s)=='implemented' and s['mode'] not in ('paid_delivery','webhook')]
-   return ok({'tools':free+creation+[x for x in followups if not read_only or x['name']!='innernet_workflow_action']})
+   return ok({'tools':[mcp_metadata.decorate(x) for x in free]+[mcp_metadata.decorate(x,x['name'][9:]) for x in creation]+[mcp_metadata.decorate(x) for x in followups if not read_only or x['name']!='innernet_workflow_action']})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
    if not isinstance(name,str):return err(-32602,'Invalid tool name')
@@ -473,7 +475,7 @@ def create_app(path=None,payments=None,dev_token=None):
     if out.status_code==402: return ok({'isError':True,'content':[{'type':'text','text':'Payment required. Use the REST SDK with an authorized x402 wallet. '+out.body.decode()}]})
     result=json.loads(out.body)
    else: return err(-32602,'Unknown tool')
-   return ok({'content':[{'type':'text','text':json.dumps(result)}]})
+   return ok({'content':[{'type':'text','text':json.dumps(result)}],'structuredContent':result})
   return err(-32601,'Method not found')
  recover_topups=funding.install(app,db,lock,owner=owner,fail=fail,text=text,LABEL=LABEL,canon=canon,sha=sha,signed=signed,pay=pay,available=available,origin=origin)
  @app.on_event('startup')

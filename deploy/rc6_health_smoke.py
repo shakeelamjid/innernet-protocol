@@ -34,11 +34,11 @@ async def run(kind):
                 resp=await client.get('/v1/services')
                 resp.raise_for_status()
                 assert len(resp.json()['services'])==30
-                assert resp.json()['version']=='1.0.0-rc.10'
+                assert resp.json()['version']=='1.0.0-rc.11'
                 resp=await client.get('/discovery/openapi.json')
                 resp.raise_for_status()
                 spec=resp.json()
-                assert spec['info']['version']=='1.0.0-rc.10', spec
+                assert spec['info']['version']=='1.0.0-rc.11', spec
                 assert spec['paths']=={}, 'Payments must be off during build smoke'
                 sys.path.insert(0, str(Path(os.getenv('INNERNET_BUILD_APP_DIR','/app'))/'deploy'))
                 from agent_route import AgentRoute, PREFIX
@@ -47,7 +47,7 @@ async def run(kind):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway),base_url=origin) as routed:
                     resp=await routed.get(PREFIX+'/discovery/openapi.json')
                     resp.raise_for_status()
-                    assert resp.json()['info']['version']=='1.0.0-rc.10'
+                    assert resp.json()['info']['version']=='1.0.0-rc.11'
                     resp=await routed.get(PREFIX+'/.well-known/x402')
                     resp.raise_for_status()
                     assert resp.json()['resources']==[]
