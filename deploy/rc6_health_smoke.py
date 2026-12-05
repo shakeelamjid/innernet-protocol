@@ -34,11 +34,11 @@ async def run(kind):
                 resp=await client.get('/v1/services')
                 resp.raise_for_status()
                 assert len(resp.json()['services'])==30
-                assert resp.json()['version']=='1.0.0-rc.12'
+                assert resp.json()['version']=='1.0.0-rc.13'
                 resp=await client.get('/discovery/openapi.json')
                 resp.raise_for_status()
                 spec=resp.json()
-                assert spec['info']['version']=='1.0.0-rc.12', spec
+                assert spec['info']['version']=='1.0.0-rc.13', spec
                 assert spec['paths']=={}, 'Payments must be off during build smoke'
                 sys.path.insert(0, str(Path(os.getenv('INNERNET_BUILD_APP_DIR','/app'))/'deploy'))
                 from agent_route import AgentRoute, PREFIX
@@ -47,7 +47,7 @@ async def run(kind):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway),base_url=origin) as routed:
                     resp=await routed.get(PREFIX+'/discovery/openapi.json')
                     resp.raise_for_status()
-                    assert resp.json()['info']['version']=='1.0.0-rc.12'
+                    assert resp.json()['info']['version']=='1.0.0-rc.13'
                     resp=await routed.get(PREFIX+'/.well-known/x402')
                     resp.raise_for_status()
                     assert resp.json()['resources']==[]
@@ -65,7 +65,11 @@ async def run(kind):
                     assert sse.status_code==200 and 'text/event-stream' in sse.headers['content-type'] and 'data: ' in sse.text
                     bad=await routed.post(PREFIX+'/mcp',headers={'MCP-Protocol-Version':'2030-01-01'},json={'jsonrpc':'2.0','id':4,'method':'tools/list'})
                     assert bad.status_code==400 and bad.json()['error']['code']==-32022
-                print('RC12 paid discovery + MCP ingress smoke PASS')
+                    legacy=await routed.post(PREFIX+'/mcp',headers={'MCP-Protocol-Version':'2025-06-18','Mcp-Method':'initialize'},json={'jsonrpc':'2.0','id':5,'method':'initialize','params':{'protocolVersion':'2025-06-18','_meta':{VERSION:'2025-06-18',CAPABILITIES:{}}}})
+                    assert legacy.status_code==200 and legacy.json()['result']['protocolVersion']=='2025-06-18'
+                    prompts=await routed.post(PREFIX+'/mcp',headers={'MCP-Protocol-Version':'2025-06-18'},json={'jsonrpc':'2.0','id':6,'method':'prompts/list'})
+                    assert prompts.status_code==200 and prompts.json()['result']['prompts']==[]
+                print('RC13 paid discovery + MCP ingress smoke PASS')
         print(kind, 'health smoke PASS; FastAPI', md.version('fastapi'))
 
 if __name__=='__main__':

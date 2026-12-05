@@ -425,7 +425,7 @@ def create_app(path=None,payments=None,dev_token=None):
   if body.get('jsonrpc')!='2.0' or not isinstance(method,str) or ('id' in body and not mcp_wire.valid_id(ident)):
    live_activity.note(r,rpc_error_code=-32600)
    return JSONResponse({'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Invalid request'}},400)
-  if isinstance(method,str) and method in ('initialize','ping','tools/list','server/discover','notifications/initialized','notifications/roots/list_changed','resources/list','resources/templates/list','prompts/list'):live_activity.note(r,operation='MCP '+method)
+  if isinstance(method,str) and method in ('initialize','ping','tools/list','server/discover','notifications/initialized','notifications/roots/list_changed','resources/list','resources/templates/list','prompts/list','resources/read','prompts/get'):live_activity.note(r,operation='MCP '+method)
   if not isinstance(params,dict):
    live_activity.note(r,rpc_error_code=-32602)
    return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}},400)
@@ -453,17 +453,26 @@ def create_app(path=None,payments=None,dev_token=None):
    if not modern and 'text/event-stream' in accept and not accept.intersection({'application/json','application/*','*/*'}):
     return Response('event: message\ndata: '+json.dumps(payload,separators=(',',':'),ensure_ascii=True)+'\n\n',media_type='text/event-stream')
    return payload
-  def ok(result):return reply({'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)})
+  def ok(result):
+   if modern and method in ('server/discover','tools/list',*mcp_wire.EMPTY_LISTS):result={**result,'ttlMs':0,'cacheScope':'private'}
+   return reply({'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)})
   def err(code,msg,status=400):
    live_activity.note(r,app_status=status,rpc_error_code=code)
    body={'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
    return JSONResponse(body,404 if code==-32601 else 400) if modern else reply(body)
-  if method=='server/discover':return ok(mcp_wire.discover(instructions))
-  if method=='initialize' and not modern:return ok({'protocolVersion':params.get('protocolVersion') if params.get('protocolVersion') in mcp_wire.LEGACY else mcp_wire.LEGACY[-1],'capabilities':{'tools':{}},'serverInfo':info,'instructions':instructions})
+  if method=='server/discover' and modern:return ok(mcp_wire.discover(instructions))
+  if method=='initialize' and not modern:return ok({'protocolVersion':mcp_wire.negotiate_legacy(params,r.headers),'capabilities':mcp_wire.capabilities(),'serverInfo':info,'instructions':instructions})
   if modern and method in ('initialize','ping'):
    live_activity.note(r,mcp_diagnostic='retired lifecycle method')
    return err(-32601,'Method not found; use server/discover for this protocol revision',404)
   if method=='ping': return ok({})
+  if method in mcp_wire.EMPTY_LISTS:
+   if 'cursor' in params:return err(-32602,'Invalid cursor; this collection has no further pages')
+   return ok({mcp_wire.EMPTY_LISTS[method]:[]})
+  if method=='prompts/get':return err(-32602,'Prompt not found')
+  if method=='resources/read':
+   if not isinstance(params.get('uri'),str):return err(-32602,'Invalid resource URI')
+   return err(-32602 if modern else -32002,'Resource not found')
   if method=='tools/list':
    free=[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}},{'name':'innernet_onboarding','description':'Free connection check and authentication, payment and funding setup instructions. Does not charge or create data.','inputSchema':{'type':'object','properties':{},'additionalProperties':False},'annotations':{'readOnlyHint':True,'openWorldHint':False}}]
    managed=getattr(r.state,'managed_key',None)

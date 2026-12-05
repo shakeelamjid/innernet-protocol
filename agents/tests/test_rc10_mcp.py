@@ -27,7 +27,7 @@ class Wire(unittest.TestCase):
             path=PREFIX+'/mcp'
             b,h=modern('server/discover');r=c.post(path,json=b,headers=h)
             self.assertEqual(r.status_code,200,r.text)
-            d=r.json()['result'];self.assertIn(MODERN,d['supportedVersions']);self.assertEqual(d['resultType'],'complete');self.assertEqual(d['_meta'][SERVER]['version'],'1.0.0-rc.12')
+            d=r.json()['result'];self.assertIn(MODERN,d['supportedVersions']);self.assertEqual(d['resultType'],'complete');self.assertEqual(d['_meta'][SERVER]['version'],'1.0.0-rc.13')
             b,h=modern('tools/list');r=c.post(path,json=b,headers=h);self.assertEqual(r.status_code,200,r.text)
             self.assertIn('innernet_onboarding',[t['name'] for t in r.json()['result']['tools']])
             b,h=modern('tools/call',{'name':'innernet_onboarding','arguments':{}})
@@ -38,7 +38,7 @@ class Wire(unittest.TestCase):
             b,h=modern('ping');h.pop('Mcp-Method');r=c.post(path,json=b,headers=h);self.assertEqual((r.status_code,r.json()['error']['code']),(400,-32020))
             b,h=modern('ping');del b['params']['_meta'][CAPABILITIES];r=c.post(path,json=b,headers=h);self.assertEqual((r.status_code,r.json()['error']['code']),(400,-32602))
             b,h=modern('ping',version='2030-01-01');r=c.post(path,json=b,headers=h);self.assertEqual((r.status_code,r.json()['error']['code']),(400,-32022));self.assertIn(MODERN,r.json()['error']['data']['supported'])
-            b,h=modern('resources/list');r=c.post(path,json=b,headers=h);self.assertEqual((r.status_code,r.json()['error']['code']),(404,-32601))
+            b,h=modern('unsupported/test');r=c.post(path,json=b,headers=h);self.assertEqual((r.status_code,r.json()['error']['code']),(404,-32601))
             self.assertEqual(c.post(path,json=b,headers={**h,'Origin':'https://untrusted.example'}).status_code,403)
             self.assertEqual(c.delete(path).status_code,405)
             r=c.post(path,json={'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25'}})

@@ -24,7 +24,7 @@ TRAFFIC_SQL = '''CASE WHEN payment_present=1 OR journal_id IS NOT NULL OR replay
  WHEN coalesce(client,'') LIKE 'Monitor: %' OR category='health' THEN 'routine'
  WHEN '''+QUOTE_SQL+''' THEN 'quote'
  WHEN coalesce(app_status,status)=402 THEN 'problem'
- WHEN category='inquiry' OR operation IN ('MCP initialize','MCP server/discover','MCP tools/list','MCP ping','innernet_list_services','innernet_onboarding') THEN 'discovery'
+ WHEN category='inquiry' OR operation IN ('MCP initialize','MCP server/discover','MCP tools/list','MCP prompts/list','MCP resources/list','MCP resources/templates/list','MCP ping','innernet_list_services','innernet_onboarding') THEN 'discovery'
  ELSE 'access' END'''
 
 LIMIT=50000
@@ -123,7 +123,7 @@ class Activity:
     def update(self,call_id,fields):
         allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','rpc_error_code','mcp_revision','mcp_diagnostic'}
         fields={k:v for k,v in fields.items() if k in allowed}
-        if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32700,-32600,-32601,-32602,-32020,-32022):fields.pop('rpc_error_code')
+        if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32700,-32600,-32601,-32602,-32002,-32020,-32022):fields.pop('rpc_error_code')
         if 'mcp_revision' in fields and fields['mcp_revision'] is not None and not (isinstance(fields['mcp_revision'],str) and (fields['mcp_revision']=='unrecognized' or re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',fields['mcp_revision']))):fields.pop('mcp_revision')
         if 'mcp_diagnostic' in fields and fields['mcp_diagnostic'] not in ('retired lifecycle method','retired lifecycle notification'):fields.pop('mcp_diagnostic')
         if not fields:return

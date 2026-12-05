@@ -20,10 +20,17 @@ def main():
    if not isinstance(p,dict):raise mcp_wire.WireError(-32602,'Invalid parameters')
    if 'id' not in m: continue
    modern=mcp_wire.modern_request(method,p)
-   info=mcp_wire.identity('innernet-agent-sdk','1.0.0rc12')
-   if method=='server/discover':result=mcp_wire.discover('Use the configured local credential and wallet signer. Store idempotency keys and encrypted request bodies for retries.')
-   elif method=='initialize' and not modern: result={'protocolVersion':p.get('protocolVersion') if p.get('protocolVersion') in mcp_wire.LEGACY else mcp_wire.LEGACY[-1],'capabilities':{'tools':{}},'serverInfo':info}
+   info=mcp_wire.identity('innernet-agent-sdk','1.0.0rc13')
+   if method=='server/discover' and modern:result=mcp_wire.discover('Use the configured local credential and wallet signer. Store idempotency keys and encrypted request bodies for retries.')
+   elif method=='initialize' and not modern: result={'protocolVersion':mcp_wire.negotiate_legacy(p),'capabilities':mcp_wire.capabilities(),'serverInfo':info}
    elif method=='ping' and not modern: result={}
+   elif method in mcp_wire.EMPTY_LISTS:
+    if 'cursor' in p:raise mcp_wire.WireError(-32602,'Invalid cursor; this collection has no further pages')
+    result={mcp_wire.EMPTY_LISTS[method]:[]}
+   elif method=='prompts/get':raise mcp_wire.WireError(-32602,'Prompt not found')
+   elif method=='resources/read':
+    if not isinstance(p.get('uri'),str):raise mcp_wire.WireError(-32602,'Invalid resource URI')
+    raise mcp_wire.WireError(-32602 if modern else -32002,'Resource not found')
    elif method=='tools/list':
     result={'tools':[{'name':'innernet_onboarding','description':'Free onboarding guide; no payment or data creation.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}}]}
     for s in c.services()['services']:
@@ -52,6 +59,7 @@ def main():
     result={'content':[{'type':'text','text':json.dumps(out)}]}
    else:
     print(json.dumps({'jsonrpc':'2.0','id':ident,'error':{'code':-32601,'message':'Method not found'}}),flush=True); continue
+   if modern and method in ('server/discover','tools/list',*mcp_wire.EMPTY_LISTS):result={**result,'ttlMs':0,'cacheScope':'private'}
    reply={'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)}
   except mcp_wire.WireError as e:
    reply=e.payload(ident)

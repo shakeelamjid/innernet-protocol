@@ -40,12 +40,30 @@ def modern_request(method,params,headers=None):
  meta=params.get('_meta') if isinstance(params,dict) else None
  version=meta.get(VERSION) if isinstance(meta,dict) else None
  hv=single_header(headers,'mcp-protocol-version') if headers is not None else None
- modern=(method=='server/discover' or isinstance(meta,dict) and VERSION in meta or hv==MODERN or headers is not None and ('mcp-method' in headers or 'mcp-name' in headers))
+ # Explicit negotiated versions decide the dialect, not optional metadata/routing hints.
+ # A legacy client may supply forward-compatible hints without opting into modern MCP.
  if hv is not None and hv not in SUPPORTED:
   raise WireError(-32022,'Unsupported protocol version',{'supported':list(SUPPORTED),'requested':hv})
+ if isinstance(meta,dict) and VERSION in meta:
+  if not isinstance(version,str):
+   raise WireError(-32602,'Invalid protocol version metadata')
+  if version not in SUPPORTED:
+   raise WireError(-32022,'Unsupported protocol version',{'supported':list(SUPPORTED),'requested':version})
+ if hv is not None and version is not None and hv!=version:
+  raise WireError(-32020,'MCP version header mismatch')
+ explicit=version or hv
+ if explicit in LEGACY:
+  # Legacy requests may omit routing headers; if provided they must agree.
+  if headers is not None:
+   mh=single_header(headers,'mcp-method');nh=single_header(headers,'mcp-name')
+   if mh is not None and mh!=method:
+    raise WireError(-32020,'MCP method header mismatch')
+   if nh is not None and method in ('tools/call','prompts/get','resources/read'):
+    name=params.get('uri' if method=='resources/read' else 'name')
+    if not isinstance(name,str) or decode_name(nh)!=name:raise WireError(-32020,'MCP name header mismatch')
+  return False
+ modern=(explicit==MODERN or method=='server/discover' or headers is not None and ('mcp-method' in headers or 'mcp-name' in headers))
  if not modern:return False
- if isinstance(version,str) and version!=MODERN:
-  raise WireError(-32022,'Unsupported protocol version',{'supported':list(SUPPORTED),'requested':version})
  if not isinstance(meta,dict) or not isinstance(version,str) or not isinstance(meta.get(CAPABILITIES),dict):
   raise WireError(-32602,'Modern MCP request requires version and client capabilities')
  if CLIENT in meta:
@@ -60,6 +78,14 @@ def modern_request(method,params,headers=None):
    if not isinstance(name,str) or decode_name(single_header(headers,'mcp-name'))!=name:raise WireError(-32020,'MCP name header mismatch')
  return True
 def identity(name,version):return {'name':name,'version':version}
-def discover(instructions):return {'supportedVersions':list(SUPPORTED),'capabilities':{'tools':{}},'instructions':instructions}
+def capabilities():return {'tools':{},'prompts':{},'resources':{}}
+EMPTY_LISTS={'prompts/list':'prompts','resources/list':'resources','resources/templates/list':'resourceTemplates'}
+def negotiate_legacy(params,headers=None):
+ version=params.get('protocolVersion')
+ if version is None:
+  # No explicit initialize proposal: prefer the known version supplied in routing metadata.
+  version=revision_label(params,headers)
+ return version if version in LEGACY else LEGACY[-1]
+def discover(instructions):return {'supportedVersions':list(SUPPORTED),'capabilities':capabilities(),'instructions':instructions}
 def complete(result,info,modern):
  return {**result,'resultType':'complete','_meta':{SERVER:info}} if modern else result

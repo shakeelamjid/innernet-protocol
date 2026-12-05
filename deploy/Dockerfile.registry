@@ -3,7 +3,7 @@
 # persistent volume at /var/lib/innernet-registry, health check path /registry/healthz.
 FROM python:3.12-slim
 WORKDIR /app
-LABEL org.opencontainers.image.version="1.0.0-rc.12"
+LABEL org.opencontainers.image.version="1.0.0-rc.13"
 COPY pyproject.toml LICENSE README.md ./
 COPY innernet2 ./innernet2
 COPY deploy/rc6_telemetry_hotfix.py deploy/rc6_health_smoke.py /tmp/innernet-build/
