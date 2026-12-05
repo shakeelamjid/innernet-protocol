@@ -45,7 +45,7 @@ jobs:
           assert any(t['name']=='innernet_list_services' for t in tools)
           manifest = {'$schema':'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json',
                       'name':'io.github.shakeelamjid/innernet','title':'INNERNET Agent Services',
-                      'description':'Encrypted data exchange, memory, approvals and proofs. Paid operations need an authorized wallet or service credits.',
+                      'description':'Encrypted exchange, memory, approvals and proofs. Paid calls require wallet or service credits.',
                       'version':version,'repository':{'url':'https://github.com/shakeelamjid/innernet-protocol','source':'github'},
                       'remotes':[{'type':'streamable-http','url':api+'/mcp'}]}
           with open('server.json','w') as f:json.dump(manifest,f,indent=2)
