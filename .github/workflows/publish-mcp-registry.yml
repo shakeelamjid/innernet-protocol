@@ -1,0 +1,112 @@
+name: Publish INNERNET MCP Registry
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: innernet-mcp-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'shakeelamjid/innernet-protocol' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify public discovery and MCP
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, urllib.request
+          base = 'https://innernetcorp.com'
+          api = base + '/registry/agent-api'
+          def get(url, body=None, headers=None):
+              req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                  headers={'Accept':'application/json','Content-Type':'application/json','User-Agent':'INNERNET-distribution-check/1',**(headers or {})})
+              with urllib.request.urlopen(req, timeout=25) as r:
+                  return json.loads(r.read())
+          spec = get(base + '/openapi.json')
+          version = spec['info']['version']
+          assert spec['info']['title'] == 'INNERNET Agent Services'
+          assert spec['paths'] and all(p.startswith('/registry/agent-api/v1/') for p in spec['paths'])
+          status = get(api + '/v1/status')
+          assert status['ok'] and status['mode'] == 'public'
+          offer = get(base + '/.well-known/x402')
+          assert set(offer['resources']) == {base+p for p in spec['paths']}
+          headers = {'Accept':'application/json, text/event-stream'}
+          init = get(api+'/mcp', {'jsonrpc':'2.0','id':1,'method':'initialize','params':{'protocolVersion':'2025-11-25','capabilities':{},'clientInfo':{'name':'innernet-publication-check','version':'1'}}}, headers)
+          assert init['result']['serverInfo']['version'] == version
+          headers['MCP-Protocol-Version'] = init['result']['protocolVersion']
+          req = urllib.request.Request(api+'/mcp', data=json.dumps({'jsonrpc':'2.0','method':'notifications/initialized'}).encode(),headers={'Content-Type':'application/json',**headers})
+          with urllib.request.urlopen(req,timeout=25) as response:
+              assert response.status in (200,202,204)
+          tools = get(api+'/mcp',{'jsonrpc':'2.0','id':2,'method':'tools/list','params':{}},headers)['result']['tools']
+          assert any(t['name']=='innernet_list_services' for t in tools)
+          manifest = {'$schema':'https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json',
+                      'name':'io.github.shakeelamjid/innernet','title':'INNERNET Agent Services',
+                      'description':'Encrypted data exchange, memory, approvals and proofs. Paid operations need an authorized wallet or service credits.',
+                      'version':version,'repository':{'url':'https://github.com/shakeelamjid/innernet-protocol','source':'github'},
+                      'remotes':[{'type':'streamable-http','url':api+'/mcp'}]}
+          with open('server.json','w') as f:json.dump(manifest,f,indent=2)
+          msg = f'Public API {version}: {len(spec["paths"])} paid routes, {len(tools)} MCP tools. Discovery and MCP handshake passed. No paid calls made.'
+          print(msg)
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write(msg+'\n')
+          try:
+              card=get(api+'/a2a/v1/agent-card.json')
+              assert any(i['url']==api+'/a2a/v1' for i in card['supportedInterfaces'])
+              print('A2A 1.0 agent card reachable (not full conformance).')
+          except Exception as e:
+              print('A2A card not verified:',type(e).__name__)
+          PY
+      - name: Download pinned official publisher
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --silent --show-error --retry 2 -o mcp-publisher_linux_amd64.tar.gz https://github.com/modelcontextprotocol/registry/releases/download/v1.8.21/mcp-publisher_linux_amd64.tar.gz
+          echo 'ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59  mcp-publisher_linux_amd64.tar.gz' | sha256sum -c -
+          tar xzf mcp-publisher_linux_amd64.tar.gz mcp-publisher
+          ./mcp-publisher validate server.json
+      - name: Check registry for exact version
+        id: existing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json,os,urllib.parse,urllib.request
+          manifest=json.load(open('server.json'))
+          url='https://registry.modelcontextprotocol.io/v0.1/servers?'+urllib.parse.urlencode({'search':manifest['name'],'limit':100})
+          with urllib.request.urlopen(url,timeout=30) as r: records=json.load(r)['servers']
+          already=False
+          for item in records:
+              server=item['server']
+              if server['name']==manifest['name'] and server['version']==manifest['version']:
+                  assert server['remotes']==manifest['remotes'], 'Existing version has different remote metadata; review manually'
+                  already=True
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:f.write('found='+str(already).lower()+'\n')
+          print('Exact version already present:',already)
+          PY
+      - name: Publish to the official registry
+        if: steps.existing.outputs.found == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
+          ./mcp-publisher logout
+      - name: Registry lookup
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,os,urllib.parse,urllib.request,time
+          m=json.load(open('server.json'))
+          url='https://registry.modelcontextprotocol.io/v0.1/servers?'+urllib.parse.urlencode({'search':m['name'],'limit':100})
+          for _ in range(6):
+              with urllib.request.urlopen(url,timeout=20) as r: result=json.load(r)
+              if any(x['server']['name']==m['name'] and x['server']['version']==m['version'] for x in result['servers']):
+                  print('Verified registry listing:',m['name'],m['version'])
+                  with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f:f.write('Verified registry listing: '+m['name']+' '+m['version']+'\n')
+                  break
+              time.sleep(10)
+          else: raise SystemExit('Registry listing not yet visible; inspect publication log')
+          PY
