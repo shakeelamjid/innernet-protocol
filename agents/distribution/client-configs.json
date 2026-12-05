@@ -1,7 +1,27 @@
 {
   "note": "Templates only. Verify host-specific config and inject secrets outside chat. OAuth remote clients require configured external issuer and funded allowance.",
-  "mcpServers": {"innernet": {"command": "innernet-mcp", "args": [], "env": {"INNERNET_API": "https://innernetcorp.com/registry/agent-api", "INNERNET_TOKEN": "<inject-local-secret>", "INNERNET_BILLING": "credit"}}},
-  "remote": {"url": "https://innernetcorp.com/registry/agent-api/mcp", "transport": "streamable-http"},
-  "a2a": {"agentCard": "https://innernetcorp.com/registry/agent-api/.well-known/agent-card.json"},
-  "openapi": "https://innernetcorp.com/registry/agent-api/openapi.json"
+  "mcpServers": {
+    "innernet": {
+      "command": "innernet-mcp",
+      "args": [],
+      "env": {
+        "INNERNET_API": "https://innernetcorp.com/registry/agent-api",
+        "INNERNET_TOKEN": "<inject-local-secret>",
+        "INNERNET_BILLING": "credit"
+      }
+    }
+  },
+  "remote": {
+    "url": "https://innernetcorp.com/registry/agent-api/mcp",
+    "transport": "streamable-http",
+    "headers": {
+      "Authorization": "Bearer <inject-managed-write-key>"
+    },
+    "note": "Only for clients supporting custom headers; credit funding and registration must be enabled. OAuth-only hosted clients require an external issuer."
+  },
+  "a2a": {
+    "agentCard": "https://innernetcorp.com/registry/agent-api/a2a/v1/agent-card.json"
+  },
+  "openapi": "https://innernetcorp.com/registry/agent-api/openapi.json",
+  "onboarding": "https://innernetcorp.com/registry/agent-api/v1/onboarding-guide"
 }

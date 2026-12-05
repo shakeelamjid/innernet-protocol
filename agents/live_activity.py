@@ -16,19 +16,20 @@ def client_label(ua):
 # Signed requests and problems must not be hidden as routine monitor traffic.
 QUOTE_SQL = '(quote_sent=1 OR (payment_present IS NULL AND coalesce(app_status,status)=402))'
 TRAFFIC_SQL = '''CASE WHEN payment_present=1 OR journal_id IS NOT NULL OR replay=1 THEN 'payment'
+ WHEN endpoint='/mcp' AND method IN ('GET','HEAD','DELETE') AND status=405 AND app_status IS NULL THEN 'routine'
  WHEN category='security' OR category='error' OR coalesce(app_status,status)>=400 AND coalesce(app_status,status)!=402 THEN 'problem'
  WHEN coalesce(client,'') LIKE 'Monitor: %' OR category='health' THEN 'routine'
  WHEN '''+QUOTE_SQL+''' THEN 'quote'
  WHEN coalesce(app_status,status)=402 THEN 'problem'
- WHEN category='inquiry' OR operation IN ('MCP initialize','MCP tools/list','MCP ping','innernet_list_services') THEN 'discovery'
+ WHEN category='inquiry' OR operation IN ('MCP initialize','MCP server/discover','MCP tools/list','MCP ping','innernet_list_services','innernet_onboarding') THEN 'discovery'
  ELSE 'access' END'''
 
 LIMIT=50000
 DAYS=30
 LOG=logging.getLogger('innernet.activity')
 # Never persist raw request paths, query strings, bodies, headers, IPs or credentials.
-KNOWN={'/','/healthz','/v1/status','/v1/services','/v1/networks','/v1/payment-readiness','/openapi.json','/discovery/openapi.json','/docs','/console','/mcp','/a2a','/a2a/v1','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/credits/topups','/mcp/funding','/v1/receipt-key','/v1/workflow-tools','/.well-known/agent-card.json','/a2a/v1/agent-card.json'}
-INQUIRIES={'/','/v1/services','/v1/networks','/v1/payment-readiness','/openapi.json','/discovery/openapi.json','/docs','/console','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/.well-known/agent-card.json','/a2a/v1/agent-card.json','/v1/workflow-tools'}
+KNOWN={'/','/healthz','/v1/status','/v1/services','/v1/networks','/v1/payment-readiness','/v1/onboarding','/v1/onboarding-guide','/openapi.json','/discovery/openapi.json','/docs','/console','/mcp','/a2a','/a2a/v1','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/credits/topups','/mcp/funding','/v1/receipt-key','/v1/workflow-tools','/.well-known/agent-card.json','/a2a/v1/agent-card.json'}
+INQUIRIES={'/','/v1/services','/v1/networks','/v1/payment-readiness','/v1/onboarding','/v1/onboarding-guide','/openapi.json','/discovery/openapi.json','/docs','/console','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/.well-known/agent-card.json','/a2a/v1/agent-card.json','/v1/workflow-tools'}
 TX=re.compile(r'(?:0x[0-9a-fA-F]{64}|[1-9A-HJ-NP-Za-km-z]{64,100})\Z')
 ADDR=re.compile(r'(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\Z')
 

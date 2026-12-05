@@ -3,7 +3,7 @@ from copy import deepcopy
 import asyncio,json
 class Tools:
  def __init__(self,client,allowed):
-  self.client=client; self.allowed=set(allowed); self.catalog={s['operation']:s for s in client.services()['services'] if s['status']=='implemented' and s['operation'] in self.allowed}
+  self.client=client; self.allowed=set(allowed); self.catalog={s['operation']:s for s in client.services()['services'] if s['status']=='implemented' and s.get('availability','implemented')=='implemented' and s['operation'] in self.allowed}
   if self.allowed!=set(self.catalog): raise ValueError('Unknown or unavailable operation')
  def definitions(self):
   out=[]

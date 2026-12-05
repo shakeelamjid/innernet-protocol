@@ -34,11 +34,11 @@ async def run(kind):
                 resp=await client.get('/v1/services')
                 resp.raise_for_status()
                 assert len(resp.json()['services'])==30
-                assert resp.json()['version']=='1.0.0-rc.7.1'
+                assert resp.json()['version']=='1.0.0-rc.10'
                 resp=await client.get('/discovery/openapi.json')
                 resp.raise_for_status()
                 spec=resp.json()
-                assert spec['info']['version']=='1.0.0-rc.7.1', spec
+                assert spec['info']['version']=='1.0.0-rc.10', spec
                 assert spec['paths']=={}, 'Payments must be off during build smoke'
                 sys.path.insert(0, str(Path(os.getenv('INNERNET_BUILD_APP_DIR','/app'))/'deploy'))
                 from agent_route import AgentRoute, PREFIX
@@ -47,11 +47,21 @@ async def run(kind):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway),base_url=origin) as routed:
                     resp=await routed.get(PREFIX+'/discovery/openapi.json')
                     resp.raise_for_status()
-                    assert resp.json()['info']['version']=='1.0.0-rc.7.1'
+                    assert resp.json()['info']['version']=='1.0.0-rc.10'
                     resp=await routed.get(PREFIX+'/.well-known/x402')
                     resp.raise_for_status()
                     assert resp.json()['resources']==[]
-                print('RC7.1 paid discovery route + ingress smoke PASS')
+                    guide=await routed.get(PREFIX+'/v1/onboarding-guide')
+                    assert guide.status_code==200 and guide.json()['free'] and not guide.json()['credit_funding_enabled']
+                    probe=await routed.get(PREFIX+'/mcp')
+                    assert probe.status_code==405 and probe.headers['allow']=='POST'
+                    rpc=await routed.post(PREFIX+'/mcp',json={'jsonrpc':'2.0','id':1,'method':'tools/list'})
+                    assert rpc.status_code==200 and 'innernet_onboarding' in {t['name'] for t in rpc.json()['result']['tools']}
+                    from mcp_wire import MODERN, VERSION, CAPABILITIES
+                    rpc=await routed.post(PREFIX+'/mcp',headers={'MCP-Protocol-Version':MODERN,'Mcp-Method':'server/discover'},json={'jsonrpc':'2.0','id':2,'method':'server/discover','params':{'_meta':{VERSION:MODERN,CAPABILITIES:{}}}})
+                    assert rpc.status_code==200 and MODERN in rpc.json()['result']['supportedVersions'], rpc.text
+
+                print('RC10 paid discovery route + ingress smoke PASS')
         print(kind, 'health smoke PASS; FastAPI', md.version('fastapi'))
 
 if __name__=='__main__':

@@ -10,7 +10,7 @@ import workflows
 import extras
 import settlement_journal
 import access, credits, funding, discovery as discovery_meta
-import operations, guard, accounts_portal, launch_control, live_activity
+import operations, guard, accounts_portal, launch_control, live_activity, mcp_wire
 from copy import deepcopy
 
 CAT=json.loads(Path(__file__).with_name('catalog.json').read_text()); OPS={s['operation']:s for s in CAT['services'] if s['status']=='implemented'}
@@ -125,6 +125,10 @@ def create_app(path=None,payments=None,dev_token=None):
    if mode in ('share','once','schedule'): field('capability_sha256',{'type':'string','pattern':'^[0-9a-f]{64}$'})
    if mode=='schedule': field('release_at',{'type':'integer'})
   return {'type':'object','properties':props,'required':req,'additionalProperties':False}
+ def service_availability(s):
+  if s['operation'] in paused:return 'paused'
+  if s['mode']=='paid_delivery' and not sellers or s['mode']=='webhook' and not hooks:return 'configuration_required'
+  return 'implemented'
  def public_mode():
   return not devhash and (policy or {}).get('mode','legacy') in ('legacy','public') and (not isinstance(pay,Payments) or pay.enabled)
  def public_service(s):
@@ -161,7 +165,7 @@ def create_app(path=None,payments=None,dev_token=None):
    path=r.url.path; scope=k['scope']; r.state.managed_key=k
    funding_path=path=='/v1/credits/topups' or path.startswith('/v1/credits/topups/')
    if scope=='fund':
-    if not (funding_path or (r.method=='GET' and path in ('/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/networks','/v1/payment-readiness'))): return JSONResponse({'detail':'Funding-only key'},403)
+    if not (funding_path or (r.method=='GET' and path in ('/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/networks','/v1/payment-readiness','/v1/onboarding-guide'))): return JSONResponse({'detail':'Funding-only key'},403)
    elif funding_path or path.startswith(('/v1/delivery/','/mcp/funding','/v1/accounts','/ops/','/v1/redeem/')):
     return JSONResponse({'detail':'This operation requires a separate authorized credential'},403)
    elif scope=='read' and r.method not in ('GET','HEAD') and path!='/mcp': return JSONResponse({'detail':'Read-only key'},403)
@@ -172,7 +176,7 @@ def create_app(path=None,payments=None,dev_token=None):
    raw=r.headers.get('authorization','').removeprefix('Bearer ')
    try: r.state.oauth_owner,r.state.scopes=await __import__('starlette.concurrency',fromlist=['run_in_threadpool']).run_in_threadpool(oauth.verify,raw)
    except HTTPException as e:
-    return JSONResponse({'detail':e.detail},e.status_code,headers={'WWW-Authenticate':'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp"'})
+    return JSONResponse({'detail':e.detail},e.status_code,headers={'WWW-Authenticate':oauth.challenge(e.status_code, bool(r.headers.get('authorization'))), 'Cache-Control':'no-store'})
    r.state.use_credit=True
   res=await call_next(r); res.headers['Cache-Control']='no-store'; res.headers['X-Content-Type-Options']='nosniff'; return res
  @app.get('/.well-known/oauth-protected-resource/mcp')
@@ -186,7 +190,20 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/healthz')
  def health(): return {'ok':True,'version':CAT['version'],'test_mode':bool(devhash)}
  @app.get('/v1/services')
- def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s), availability='paused' if s['operation'] in paused else 'configuration_required' if (s['mode']=='paid_delivery' and not sellers) or (s['mode']=='webhook' and not hooks) else 'implemented') if s['status']=='implemented' else s for s in CAT['services']]}
+ def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s), availability=service_availability(s)) if s['status']=='implemented' else s for s in CAT['services']]}
+ @app.get('/v1/onboarding-guide')
+ def onboarding_guide():
+  mode=(policy or {}).get('mode','legacy' if not isinstance(pay,Payments) or pay.enabled else 'off')
+  return {'version':CAT['version'],'free':True,'payment_mode':mode,
+   'registration_enabled':accounts_portal.enabled(),'credit_funding_enabled':funding.enabled_for(pay),
+   'funding_minimum_microusdc':funding.MIN,'funding_maximum_microusdc':funding.MAX,
+   'oauth_configured':bool(oauth.client),'oauth_metadata_url':origin+'/.well-known/oauth-protected-resource/mcp' if oauth.client else None,'oauth_funding_url':origin+'/mcp/funding' if oauth.client and funding.enabled_for(pay) else None,'mcp_protocol_versions':list(mcp_wire.SUPPORTED),
+   'mcp_transport':'POST JSON-RPC over streamable HTTP; no server-initiated SSE stream. GET/HEAD can return 405.',
+   'direct_x402':{'registration_required':False,'available':public_mode(),'credential':'Generate locally with secrets.token_urlsafe(32); retain privately for later access. Send Authorization: Bearer <credential>.','idempotency':'Generate and retain a unique Idempotency-Key per operation; reuse the same key and exact encrypted body on retries.','payment':'Use the current 402 quote and an authorized local wallet signer. Never send a wallet private key. Check request status before retrying a payment.'},
+   'managed_mcp':{'steps':['Create an account in the console and save recovery credential offline.','Create an agent and issue a separate funding key and a budgeted write key.','Fund the agent using a local wallet and funding key.','Configure MCP with the write key as Authorization: Bearer <key>; service calls debit credits.'],'oauth':'External OAuth issuer required for automatic OAuth onboarding; manual header clients can use a managed key. No automatic account linking.'},
+   'links':{k:origin+v for k,v in {'console':'/console','catalog':'/v1/services','payment_readiness':'/v1/payment-readiness','funding_options':'/v1/credits/funding-options','mcp':'/mcp','paid_openapi':'/discovery/openapi.json','a2a':'/a2a/v1/agent-card.json'}.items()},
+   'available_service_count':sum(service_availability(x)=='implemented' for x in OPS.values()),
+   'note':'Connectivity and configuration only. No payment or settlement is attempted.'}
  @app.get('/v1/networks')
  def networks(): return {'accepts':available(1000)}
  @app.get('/v1/requests/{idem}')
@@ -211,7 +228,7 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/.well-known/x402')
  def discovery():
   services,offers=public_offers()
-  return {'version':1,'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in services],'catalog':origin+'/v1/services','openapi':origin+'/discovery/openapi.json','api_reference':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'},'instructions':'Free quotes; generate and retain a private random 32-byte base64url bearer credential and stable idempotency key for paid execution.'}
+  return {'version':1,'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in services],'catalog':origin+'/v1/services','openapi':origin+'/discovery/openapi.json','api_reference':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'},'onboarding':origin+'/v1/onboarding-guide','instructions':'Free quotes; generate and retain a private random 32-byte base64url bearer credential and stable idempotency key for paid execution.'}
  def process(op,b,r):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
   s=OPS[op]; who=owner(r)
@@ -391,29 +408,50 @@ def create_app(path=None,payments=None,dev_token=None):
   base['properties']['idempotency_key']={'type':'string','description':'Unique stable request ID. Reuse for retry.','maxLength':96}
   base['required'].append('idempotency_key')
   return base
- @app.get('/mcp')
+ @app.api_route('/mcp',methods=['GET','HEAD','DELETE'],include_in_schema=False)
  def mcp_get(): return Response(status_code=405,headers={'Allow':'POST'})
  @app.post('/mcp')
  def mcp(body:dict,r:Request):
-  if body.get('jsonrpc')!='2.0': fail(400,'Invalid JSON-RPC')
-  method=body.get('method'); ident=body.get('id'); params=body.get('params') or {}
-  if isinstance(method,str) and method in ('initialize','ping','tools/list'):live_activity.note(r,operation='MCP '+method)
-  if 'id' not in body: return Response(status_code=202)
-  if not isinstance(params,dict): return {'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}}
-  def ok(result): return {'jsonrpc':'2.0','id':ident,'result':result}
-  def err(code,msg): return {'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
-  if method=='initialize': return ok({'protocolVersion':params.get('protocolVersion') if params.get('protocolVersion') in ('2025-03-26','2025-06-18','2025-11-25') else '2025-11-25','capabilities':{'tools':{}},'serverInfo':{'name':'innernet-agent-services','version':CAT['version']}})
+  method=body.get('method'); ident=body.get('id'); params=body.get('params',{})
+  if body.get('jsonrpc')!='2.0' or not isinstance(method,str) or ('id' in body and not mcp_wire.valid_id(ident)):
+   return JSONResponse({'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Invalid request'}},400)
+  if isinstance(method,str) and method in ('initialize','ping','tools/list','server/discover'):live_activity.note(r,operation='MCP '+method)
+  if not isinstance(params,dict):
+   return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}},400)
+  try: modern=mcp_wire.modern_request(method,params,r.headers)
+  except mcp_wire.WireError as e:
+   live_activity.note(r,app_status=400)
+   return JSONResponse(e.payload(ident),400)
+  if 'id' not in body:
+   if not modern and method.startswith('notifications/'):return Response(status_code=202)
+   return Response(status_code=400)
+  info=mcp_wire.identity('innernet-agent-services',CAT['version'])
+  instructions='Call innernet_onboarding for free connection and funding guidance. Managed write keys debit credits; direct wallet x402 execution uses REST. Persist idempotency keys and encrypt data locally.'
+  def ok(result):return {'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)}
+  def err(code,msg,status=400):
+   live_activity.note(r,app_status=status)
+   body={'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
+   return JSONResponse(body,404 if code==-32601 else 400) if modern else body
+  if method=='server/discover':return ok(mcp_wire.discover(instructions))
+  if method=='initialize' and not modern:return ok({'protocolVersion':params.get('protocolVersion') if params.get('protocolVersion') in mcp_wire.LEGACY else mcp_wire.LEGACY[-1],'capabilities':{'tools':{}},'serverInfo':info,'instructions':instructions})
   if method=='ping': return ok({})
-  if method=='tools/list': return ok({'tools':[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}}]+[{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC in service credits or direct REST x402. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items()]+followups})
+  if method=='tools/list':
+   free=[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}},{'name':'innernet_onboarding','description':'Free connection check and authentication, payment and funding setup instructions. Does not charge or create data.','inputSchema':{'type':'object','properties':{},'additionalProperties':False},'annotations':{'readOnlyHint':True,'openWorldHint':False}}]
+   managed=getattr(r.state,'managed_key',None)
+   read_only=bool(managed and managed['scope']=='read') or bool(getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes)
+   creation=[] if read_only else [{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC. Managed write keys use credits; direct wallet x402 uses REST. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items() if service_availability(s)=='implemented' and s['mode'] not in ('paid_delivery','webhook')]
+   return ok({'tools':free+creation+[x for x in followups if not read_only or x['name']!='innernet_workflow_action']})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
-   if isinstance(name,str) and name in {'innernet_list_services',*(x['name'] for x in followups)}:live_activity.note(r,operation=name)
+   if not isinstance(name,str):return err(-32602,'Invalid tool name')
+   if name in {'innernet_list_services','innernet_onboarding',*(x['name'] for x in followups)}:live_activity.note(r,operation=name)
    elif isinstance(name,str) and name.startswith('innernet_') and name[9:] in OPS:live_activity.note(r,operation=name[9:])
-   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']=='read' and name not in ('innernet_list_services','innernet_credit_balance','innernet_read_object','innernet_get_workflow','innernet_resolve_identity','innernet_get_custody_share','innernet_get_webhook_events'): return err(-32602,'Read-only key')
+   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']=='read' and name not in ('innernet_list_services','innernet_onboarding','innernet_credit_balance','innernet_read_object','innernet_get_workflow','innernet_resolve_identity','innernet_get_custody_share','innernet_get_webhook_events'): return err(-32602,'Read-only key',403)
    if not isinstance(args,dict): return err(-32602,'Arguments must be an object')
    args=dict(args)
    if 'idempotency_key' in args: r.state.idem=args.pop('idempotency_key')
    if name=='innernet_list_services': result=catalog()
+   elif name=='innernet_onboarding': result=onboarding_guide()
    elif name in {x['name'] for x in followups}:
     try:
      obj=text(args.get('id'),HEX) if name!='innernet_credit_balance' else None

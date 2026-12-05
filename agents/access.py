@@ -17,6 +17,11 @@ class OAuth:
     if u.scheme!='https' or not u.hostname or u.username or u.password or u.fragment or u.query: raise ValueError('OAuth URLs must be HTTPS without credentials or query')
   if self.issuer and self.audience!=origin+'/mcp': raise ValueError('OAuth audience must be the MCP resource URL')
   self.client=jwt.PyJWKClient(self.jwks,cache_jwk_set=True,lifespan=300,timeout=5) if self.issuer else None
+ def challenge(self,status,has_token):
+  value='Bearer resource_metadata="'+self.origin+'/.well-known/oauth-protected-resource/mcp"'
+  if status==401 and has_token:value+=', error="invalid_token"'
+  if status==403:value+=', error="insufficient_scope"'
+  return value+', scope="agents:read"'
  def metadata(self):
   return {'resource':self.audience,'authorization_servers':[self.issuer],'scopes_supported':['agents:read','agents:write'],'bearer_methods_supported':['header']}
  def verify(self,raw):

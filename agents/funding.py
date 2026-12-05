@@ -7,14 +7,17 @@ from payments import b64,unb64,Payments
 import settlement_journal as journal
 import credits
 
-MIN=1_000_000; MAX=100_000_000
+MIN=100_000; MAX=100_000_000
+
+def enabled_for(pay):
+ return os.getenv('AGENT_TOPUPS_ENABLED','false').lower()=='true' and (not isinstance(pay,Payments) or pay.enabled)
 
 def configure(db):
  db.executescript('''CREATE TABLE IF NOT EXISTS credit_topups(id TEXT PRIMARY KEY, owner TEXT NOT NULL, idem TEXT NOT NULL, amount INTEGER NOT NULL, payment TEXT NOT NULL UNIQUE, state TEXT NOT NULL, result TEXT, UNIQUE(owner,idem));
  CREATE INDEX IF NOT EXISTS credit_topup_owner ON credit_topups(owner);'''); db.commit()
 
 def install(app,db,lock,*,owner,fail,text,LABEL,canon,sha,signed,pay,available,origin):
- enabled=os.getenv('AGENT_TOPUPS_ENABLED','false').lower()=='true' and (not isinstance(pay,Payments) or pay.enabled)
+ enabled=enabled_for(pay)
  def status(row):
   return journal.status(db,row['id'],row['state'],row['result'])
  def finish(row):
@@ -51,7 +54,7 @@ def install(app,db,lock,*,owner,fail,text,LABEL,canon,sha,signed,pay,available,o
   who=owner(r); idem=text(r.headers.get('idempotency-key',''),LABEL); live_activity.correlate(r,who,idem,'fund_service_credits')
   if r.url.path=='/mcp/funding' and (not getattr(r.state,'oauth_owner',None) or 'agents:write' not in r.state.scopes): fail(403,'OAuth agents:write required')
   amount=body.get('amount_microusdc')
-  if set(body)!={'amount_microusdc'} or type(amount) is not int or not MIN<=amount<=MAX: fail(422,'Funding amount must be 1–100 USDC in integer micro-USDC')
+  if set(body)!={'amount_microusdc'} or type(amount) is not int or not MIN<=amount<=MAX: fail(422,'Funding amount must be 0.10–100 USDC in integer micro-USDC')
   live_activity.note(r,quote_microusdc=amount,billing='x402',phase='validating')
   with lock:
    old=db.execute('SELECT * FROM credit_topups WHERE owner=? AND idem=?',(who,idem)).fetchone()

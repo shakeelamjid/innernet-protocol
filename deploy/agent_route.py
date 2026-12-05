@@ -12,7 +12,7 @@ MAX_BODY = 1500000
 MAX_INFLIGHT = 32
 REQUEST_HEADERS = {b'authorization', b'content-type', b'accept', b'origin', b'idempotency-key',
                    b'payment-signature', b'x-innernet-billing', b'a2a-version', b'mcp-protocol-version',
-                   b'mcp-session-id', b'last-event-id', b'user-agent'}
+                   b'mcp-session-id', b'last-event-id', b'user-agent', b'mcp-method', b'mcp-name'}
 RESPONSE_HEADERS = {b'content-type', b'cache-control', b'content-security-policy', b'x-content-type-options',
                     b'referrer-policy', b'x-frame-options', b'www-authenticate', b'payment-required',
                     b'payment-response', b'allow', b'retry-after', b'mcp-session-id', b'mcp-protocol-version'}
@@ -56,7 +56,7 @@ class AgentRoute:
             try: await asyncio.wait_for(read_body(),15)
             except OverflowError: return await JSONResponse({'detail':'Body too large'},413)(scope,receive,send)
             except (TimeoutError,ConnectionError): return await JSONResponse({'detail':'Request timeout'},408)(scope,receive,send)
-            forwarded = [(k,v) for k,v in headers if k in REQUEST_HEADERS]
+            forwarded = [(k,v) for k,v in headers if k in REQUEST_HEADERS or k.startswith(b'mcp-param-')]
             # No human session cookies, forwarding headers, or caller-controlled host.
             forwarded.append((b'host',self.host.encode('ascii')))
             forwarded.append((b'x-forwarded-proto',b'https'))
