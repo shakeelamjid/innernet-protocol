@@ -55,4 +55,4 @@ def test_readiness():
         data=live_activity.snapshot(Path(d)/'agents.db',OPS)
         assert {-32601,-32020}<={e['rpc_error_code'] for e in data['events']}
         assert bearer not in json.dumps(data)
-        assert all(e['traffic_kind']=='problem' for e in data['events'] if e['rpc_error_code'] is not None)
+        assert all(e['traffic_kind']==('negotiation' if e['rpc_error_code']==-32601 else 'problem') for e in data['events'] if e['rpc_error_code'] is not None)

@@ -1,5 +1,5 @@
 """Stateless, dual-era MCP wire helpers. No credentials, I/O, or payment handling."""
-import base64
+import base64, re
 MODERN='2026-07-28'
 LEGACY=('2025-03-26','2025-06-18','2025-11-25')
 SUPPORTED=(*LEGACY,MODERN)
@@ -28,13 +28,24 @@ def decode_name(value):
  if value!=value.strip() or any(ord(c)<32 and c!='\t' or ord(c)>126 for c in value):
   raise WireError(-32020,'Invalid MCP name header')
  return value
+def revision_label(params,headers=None):
+ # Store only known versions or a calendar-shaped version, never arbitrary client text.
+ meta=params.get('_meta')
+ version=meta.get(VERSION) if isinstance(meta,dict) else None
+ version=version or (headers.get('mcp-protocol-version') if headers is not None else None) or params.get('protocolVersion')
+ if version is None:return None
+ return version if isinstance(version,str) and re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',version) else 'unrecognized'
 def modern_request(method,params,headers=None):
  """Return whether this is modern; reject invalid modern requests before dispatch."""
  meta=params.get('_meta') if isinstance(params,dict) else None
  version=meta.get(VERSION) if isinstance(meta,dict) else None
  hv=single_header(headers,'mcp-protocol-version') if headers is not None else None
- modern=(method=='server/discover' or isinstance(meta,dict) and VERSION in meta or hv is not None and hv not in LEGACY or headers is not None and ('mcp-method' in headers or 'mcp-name' in headers))
+ modern=(method=='server/discover' or isinstance(meta,dict) and VERSION in meta or hv==MODERN or headers is not None and ('mcp-method' in headers or 'mcp-name' in headers))
+ if hv is not None and hv not in SUPPORTED:
+  raise WireError(-32022,'Unsupported protocol version',{'supported':list(SUPPORTED),'requested':hv})
  if not modern:return False
+ if isinstance(version,str) and version!=MODERN:
+  raise WireError(-32022,'Unsupported protocol version',{'supported':list(SUPPORTED),'requested':version})
  if not isinstance(meta,dict) or not isinstance(version,str) or not isinstance(meta.get(CAPABILITIES),dict):
   raise WireError(-32602,'Modern MCP request requires version and client capabilities')
  if CLIENT in meta:
@@ -47,8 +58,6 @@ def modern_request(method,params,headers=None):
   if method in ('tools/call','prompts/get','resources/read'):
    name=params.get('uri' if method=='resources/read' else 'name')
    if not isinstance(name,str) or decode_name(single_header(headers,'mcp-name'))!=name:raise WireError(-32020,'MCP name header mismatch')
- if version!=MODERN:
-  raise WireError(-32022,'Unsupported protocol version',{'supported':list(SUPPORTED),'requested':version})
  return True
 def identity(name,version):return {'name':name,'version':version}
 def discover(instructions):return {'supportedVersions':list(SUPPORTED),'capabilities':{'tools':{}},'instructions':instructions}

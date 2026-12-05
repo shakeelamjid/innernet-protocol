@@ -17,6 +17,9 @@ def client_label(ua):
 QUOTE_SQL = '(quote_sent=1 OR (payment_present IS NULL AND coalesce(app_status,status)=402))'
 TRAFFIC_SQL = '''CASE WHEN payment_present=1 OR journal_id IS NOT NULL OR replay=1 THEN 'payment'
  WHEN endpoint='/mcp' AND method IN ('GET','HEAD','DELETE') AND status=405 AND app_status IS NULL THEN 'routine'
+ WHEN status>=500 OR coalesce(app_status,status)>=500 OR phase='interrupted' THEN 'problem'
+ WHEN endpoint='/mcp' AND coalesce(app_status,status) IN (400,404) AND (rpc_error_code=-32022 OR mcp_diagnostic IN ('retired lifecycle method','retired lifecycle notification')) THEN 'negotiation'
+ WHEN coalesce(app_status,status) IN (401,403) THEN 'auth'
  WHEN category='security' OR category='error' OR coalesce(app_status,status)>=400 AND coalesce(app_status,status)!=402 THEN 'problem'
  WHEN coalesce(client,'') LIKE 'Monitor: %' OR category='health' THEN 'routine'
  WHEN '''+QUOTE_SQL+''' THEN 'quote'
@@ -47,7 +50,7 @@ def init(db):
       CREATE INDEX IF NOT EXISTS activity_journal_updated ON settlement_journal(updated DESC,id DESC);
     ''')
     columns={r[1] for r in db.execute('PRAGMA table_info(activity_events)')}
-    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','rpc_error_code':'INTEGER'}.items():
+    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','rpc_error_code':'INTEGER','mcp_revision':'TEXT','mcp_diagnostic':'TEXT'}.items():
         if name not in columns:db.execute(f'ALTER TABLE activity_events ADD COLUMN {name} {kind}')
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS activity_call_id ON activity_events(call_id)')
     # Rows left open by a previous process are not successful requests.
@@ -118,9 +121,11 @@ class Activity:
             self.dropped+=1;self.health['dropped_writes']=self.dropped
             if self.dropped==1 or self.dropped%100==0:LOG.warning('Activity write failed; dropped events=%d',self.dropped)
     def update(self,call_id,fields):
-        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','rpc_error_code'}
+        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','rpc_error_code','mcp_revision','mcp_diagnostic'}
         fields={k:v for k,v in fields.items() if k in allowed}
-        if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32600,-32601,-32602,-32020,-32022):fields.pop('rpc_error_code')
+        if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32700,-32600,-32601,-32602,-32020,-32022):fields.pop('rpc_error_code')
+        if 'mcp_revision' in fields and fields['mcp_revision'] is not None and not (isinstance(fields['mcp_revision'],str) and (fields['mcp_revision']=='unrecognized' or re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',fields['mcp_revision']))):fields.pop('mcp_revision')
+        if 'mcp_diagnostic' in fields and fields['mcp_diagnostic'] not in ('retired lifecycle method','retired lifecycle notification'):fields.pop('mcp_diagnostic')
         if not fields:return
         fields['updated_ms']=int(time.time()*1000)
         self._write('UPDATE activity_events SET '+','.join(k+'=?' for k in fields)+' WHERE call_id=?',(*fields.values(),call_id))

@@ -12,15 +12,18 @@ def main():
  for line in sys.stdin:
   ident=None;modern=False
   try:
-   m=json.loads(line); ident=m.get('id'); method=m.get('method'); p=m.get('params',{})
+   try:m=json.loads(line)
+   except (ValueError,RecursionError):raise mcp_wire.WireError(-32700,'Parse error')
+   if not isinstance(m,dict):raise mcp_wire.WireError(-32600,'Invalid request')
+   ident=m.get('id'); method=m.get('method'); p=m.get('params',{})
    if m.get('jsonrpc')!='2.0' or not isinstance(method,str) or ('id' in m and not mcp_wire.valid_id(ident)):raise mcp_wire.WireError(-32600,'Invalid request')
    if not isinstance(p,dict):raise mcp_wire.WireError(-32602,'Invalid parameters')
    if 'id' not in m: continue
    modern=mcp_wire.modern_request(method,p)
-   info=mcp_wire.identity('innernet-agent-sdk','1.0.0rc10')
+   info=mcp_wire.identity('innernet-agent-sdk','1.0.0rc12')
    if method=='server/discover':result=mcp_wire.discover('Use the configured local credential and wallet signer. Store idempotency keys and encrypted request bodies for retries.')
    elif method=='initialize' and not modern: result={'protocolVersion':p.get('protocolVersion') if p.get('protocolVersion') in mcp_wire.LEGACY else mcp_wire.LEGACY[-1],'capabilities':{'tools':{}},'serverInfo':info}
-   elif method=='ping': result={}
+   elif method=='ping' and not modern: result={}
    elif method=='tools/list':
     result={'tools':[{'name':'innernet_onboarding','description':'Free onboarding guide; no payment or data creation.','inputSchema':{'type':'object','properties':{},'additionalProperties':False}}]}
     for s in c.services()['services']:

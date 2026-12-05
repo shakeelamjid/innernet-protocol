@@ -27,7 +27,7 @@ class Wire(unittest.TestCase):
             path=PREFIX+'/mcp'
             b,h=modern('server/discover');r=c.post(path,json=b,headers=h)
             self.assertEqual(r.status_code,200,r.text)
-            d=r.json()['result'];self.assertIn(MODERN,d['supportedVersions']);self.assertEqual(d['resultType'],'complete');self.assertEqual(d['_meta'][SERVER]['version'],'1.0.0-rc.11')
+            d=r.json()['result'];self.assertIn(MODERN,d['supportedVersions']);self.assertEqual(d['resultType'],'complete');self.assertEqual(d['_meta'][SERVER]['version'],'1.0.0-rc.12')
             b,h=modern('tools/list');r=c.post(path,json=b,headers=h);self.assertEqual(r.status_code,200,r.text)
             self.assertIn('innernet_onboarding',[t['name'] for t in r.json()['result']['tools']])
             b,h=modern('tools/call',{'name':'innernet_onboarding','arguments':{}})
@@ -94,6 +94,6 @@ class Wire(unittest.TestCase):
         with patch.dict(os.environ,{'INNERNET_TOKEN':'test-token'},clear=False),patch.object(mcp,'Innernet'),patch.object(sys,'stdin',io.StringIO('\n'.join(map(json.dumps,reqs)))),patch.object(sys,'stdout',out):
             mcp.main()
         replies=list(map(json.loads,out.getvalue().splitlines()))
-        self.assertIn(MODERN,replies[0]['result']['supportedVersions']);self.assertEqual(replies[1]['result']['protocolVersion'],'2025-11-25');self.assertEqual(replies[2]['result']['resultType'],'complete')
+        self.assertIn(MODERN,replies[0]['result']['supportedVersions']);self.assertEqual(replies[1]['result']['protocolVersion'],'2025-11-25');self.assertEqual(replies[2]['error']['code'],-32601)
 
 if __name__=='__main__':unittest.main()

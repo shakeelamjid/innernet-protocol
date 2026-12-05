@@ -411,31 +411,58 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.api_route('/mcp',methods=['GET','HEAD','DELETE'],include_in_schema=False)
  def mcp_get(): return Response(status_code=405,headers={'Allow':'POST'})
  @app.post('/mcp')
- def mcp(body:dict,r:Request):
+ async def mcp(r:Request):
+  from starlette.concurrency import run_in_threadpool
+  def reject(code,message):
+   live_activity.note(r,rpc_error_code=code)
+   return JSONResponse({'jsonrpc':'2.0','id':None,'error':{'code':code,'message':message}},400)
+  try: body=await r.json()
+  except (ValueError,UnicodeError,RecursionError):return reject(-32700,'Parse error')
+  if not isinstance(body,dict):return reject(-32600,'Invalid request; MCP batches are not supported')
+  return await run_in_threadpool(mcp_dispatch,body,r)
+ def mcp_dispatch(body:dict,r:Request):
   method=body.get('method'); ident=body.get('id'); params=body.get('params',{})
   if body.get('jsonrpc')!='2.0' or not isinstance(method,str) or ('id' in body and not mcp_wire.valid_id(ident)):
    live_activity.note(r,rpc_error_code=-32600)
    return JSONResponse({'jsonrpc':'2.0','id':None,'error':{'code':-32600,'message':'Invalid request'}},400)
-  if isinstance(method,str) and method in ('initialize','ping','tools/list','server/discover'):live_activity.note(r,operation='MCP '+method)
+  if isinstance(method,str) and method in ('initialize','ping','tools/list','server/discover','notifications/initialized','notifications/roots/list_changed','resources/list','resources/templates/list','prompts/list'):live_activity.note(r,operation='MCP '+method)
   if not isinstance(params,dict):
    live_activity.note(r,rpc_error_code=-32602)
    return JSONResponse({'jsonrpc':'2.0','id':ident,'error':{'code':-32602,'message':'Invalid parameters'}},400)
+  live_activity.note(r,mcp_revision=mcp_wire.revision_label(params,r.headers))
   try: modern=mcp_wire.modern_request(method,params,r.headers)
   except mcp_wire.WireError as e:
    live_activity.note(r,app_status=400,rpc_error_code=e.code)
    return JSONResponse(e.payload(ident),400)
   if 'id' not in body:
    if not modern and method.startswith('notifications/'):return Response(status_code=202)
+   if modern and method in ('notifications/initialized','notifications/roots/list_changed'):
+    live_activity.note(r,mcp_diagnostic='retired lifecycle notification')
    return Response(status_code=400)
   info=mcp_wire.identity('innernet-agent-services',CAT['version'])
   instructions='Call innernet_onboarding for free connection and funding guidance. Managed write keys debit credits; direct wallet x402 execution uses REST. Persist idempotency keys and encrypt data locally.'
-  def ok(result):return {'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)}
+  def reply(payload):
+   # Finite, request-scoped SSE for legacy clients that request only event-stream.
+   # No session, background stream or replay buffer is claimed.
+   accept=set()
+   for item in r.headers.get('accept','').split(','):
+    parts=[v.strip().lower() for v in item.split(';')]
+    try:quality=float(next((v[2:] for v in parts[1:] if v.startswith('q=')),'1'))
+    except ValueError:continue
+    if 0<quality<=1:accept.add(parts[0])
+   if not modern and 'text/event-stream' in accept and not accept.intersection({'application/json','application/*','*/*'}):
+    return Response('event: message\ndata: '+json.dumps(payload,separators=(',',':'),ensure_ascii=True)+'\n\n',media_type='text/event-stream')
+   return payload
+  def ok(result):return reply({'jsonrpc':'2.0','id':ident,'result':mcp_wire.complete(result,info,modern)})
   def err(code,msg,status=400):
    live_activity.note(r,app_status=status,rpc_error_code=code)
    body={'jsonrpc':'2.0','id':ident,'error':{'code':code,'message':msg}}
-   return JSONResponse(body,404 if code==-32601 else 400) if modern else body
+   return JSONResponse(body,404 if code==-32601 else 400) if modern else reply(body)
   if method=='server/discover':return ok(mcp_wire.discover(instructions))
   if method=='initialize' and not modern:return ok({'protocolVersion':params.get('protocolVersion') if params.get('protocolVersion') in mcp_wire.LEGACY else mcp_wire.LEGACY[-1],'capabilities':{'tools':{}},'serverInfo':info,'instructions':instructions})
+  if modern and method in ('initialize','ping'):
+   live_activity.note(r,mcp_diagnostic='retired lifecycle method')
+   return err(-32601,'Method not found; use server/discover for this protocol revision',404)
   if method=='ping': return ok({})
   if method=='tools/list':
    free=[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}},{'name':'innernet_onboarding','description':'Free connection check and authentication, payment and funding setup instructions. Does not charge or create data.','inputSchema':{'type':'object','properties':{},'additionalProperties':False},'annotations':{'readOnlyHint':True,'openWorldHint':False}}]
