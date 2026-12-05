@@ -5,6 +5,24 @@ from collections import Counter
 from starlette.concurrency import run_in_threadpool
 from payments import ASSETS
 
+# Fixed labels only. User-Agent assertions are unverified.
+MONITORS=((b'x402station','x402station'),(b'x402trust','x402trust'),(b'x402scan','x402scan'),(b'alalanet-prober','alalanet-prober'),(b'nitrograph-healthcheck','Nitrograph HealthCheck'),(b'sentineloracle','SentinelOracle'),(b'toolvetprobe','ToolVetProbe'),(b'uptimerobot','UptimeRobot'),(b'betteruptime','Better Uptime'))
+def client_label(ua):
+    ua=ua[:512].lower()
+    for needle,label in MONITORS:
+        if needle in ua:return 'Monitor: '+label
+    return next((label for needle,label in ((b'python-httpx','Python HTTPX'),(b'python-requests','Python Requests'),(b'curl/','curl'),(b'mozilla/','Browser'),(b'node','Node'),(b'go-http-client','Go')) if needle in ua),'Other client' if ua else 'Not supplied')
+
+# Signed requests and problems must not be hidden as routine monitor traffic.
+QUOTE_SQL = '(quote_sent=1 OR (payment_present IS NULL AND coalesce(app_status,status)=402))'
+TRAFFIC_SQL = '''CASE WHEN payment_present=1 OR journal_id IS NOT NULL OR replay=1 THEN 'payment'
+ WHEN category='security' OR category='error' OR coalesce(app_status,status)>=400 AND coalesce(app_status,status)!=402 THEN 'problem'
+ WHEN coalesce(client,'') LIKE 'Monitor: %' OR category='health' THEN 'routine'
+ WHEN '''+QUOTE_SQL+''' THEN 'quote'
+ WHEN coalesce(app_status,status)=402 THEN 'problem'
+ WHEN category='inquiry' OR operation IN ('MCP initialize','MCP tools/list','MCP ping','innernet_list_services') THEN 'discovery'
+ ELSE 'access' END'''
+
 LIMIT=50000
 DAYS=30
 LOG=logging.getLogger('innernet.activity')
@@ -28,7 +46,7 @@ def init(db):
       CREATE INDEX IF NOT EXISTS activity_journal_updated ON settlement_journal(updated DESC,id DESC);
     ''')
     columns={r[1] for r in db.execute('PRAGMA table_info(activity_events)')}
-    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER'}.items():
+    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER'}.items():
         if name not in columns:db.execute(f'ALTER TABLE activity_events ADD COLUMN {name} {kind}')
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS activity_call_id ON activity_events(call_id)')
     # Rows left open by a previous process are not successful requests.
@@ -115,13 +133,13 @@ class Activity:
             if raw.startswith(b'Bearer ink_'):credential='managed key'
             if raw.startswith(b'Bearer ') and 7<len(raw)<=8192:
                 agent=tag(self.key,b'activity-agent-v1',raw[7:])
-        ua=headers.get(b'user-agent',b'')[:512].lower()
-        client=next((label for needle,label in ((b'python-httpx','Python HTTPX'),(b'python-requests','Python Requests'),(b'curl/','curl'),(b'mozilla/','Browser'),(b'node','Node'),(b'go-http-client','Go')) if needle in ua),'Other client' if ua else 'Not supplied')
+        client=client_label(headers.get(b'user-agent',b''))
+        payment_present=int(bool(headers.get(b'payment-signature')))
         call_id=secrets.token_hex(12);endpoint=route_name(scope,self.ops)
         method=scope.get('method','OTHER')
         if method not in ('GET','POST','HEAD','DELETE','OPTIONS','PUT','PATCH'):method='OTHER'
         operation=endpoint[4:] if endpoint.startswith('/v1/') and endpoint[4:] in self.ops else None
-        await run_in_threadpool(self._write,'INSERT INTO activity_events(started,method,endpoint,category,credential,agent,call_id,phase,operation,auth_state,client,updated_ms) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',(started,method,endpoint,category(endpoint,None),credential,agent,call_id,'received',operation,'not evaluated',client,int(time.time()*1000)),True)
+        await run_in_threadpool(self._write,'INSERT INTO activity_events(started,method,endpoint,category,credential,agent,call_id,phase,operation,auth_state,client,updated_ms,payment_present) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',(started,method,endpoint,category(endpoint,None),credential,agent,call_id,'received',operation,'not evaluated',client,int(time.time()*1000),payment_present),True)
         scope.setdefault('state',{})['activity_context']=(self,call_id)
         async def observe(message):
             nonlocal status,quote_sent
@@ -140,10 +158,15 @@ def snapshot(path,ops):
     try:
         db.execute('BEGIN')
         events=[]
-        for r in db.execute("""SELECT a.*,j.state journal_state,j.requirements journal_requirements,j.settlement journal_settlement,c.delta credit_delta
-          FROM activity_events a LEFT JOIN settlement_journal j ON a.journal_id=j.id LEFT JOIN credit_entries c ON c.ref='charge:'||a.journal_id AND c.kind='charge' WHERE a.started>=? ORDER BY a.id DESC LIMIT 250""",(now-DAYS*86400,)):
+        for r in db.execute("""SELECT a.*,""" + TRAFFIC_SQL + """ AS traffic_kind,j.state journal_state,j.requirements journal_requirements,j.settlement journal_settlement,c.delta credit_delta
+          FROM activity_events a LEFT JOIN settlement_journal j ON a.journal_id=j.id LEFT JOIN credit_entries c ON c.ref='charge:'||a.journal_id AND c.kind='charge'
+          WHERE a.id IN (
+            SELECT id FROM (SELECT id FROM activity_events WHERE started>=? ORDER BY id DESC LIMIT 250)
+            UNION SELECT id FROM (SELECT id FROM activity_events WHERE started>=? AND (""" + TRAFFIC_SQL + """)!='routine' ORDER BY id DESC LIMIT 250)
+          ) ORDER BY a.id DESC""",(now-DAYS*86400,now-DAYS*86400)):
             event=dict(r);rawq=event.pop('journal_requirements');raws=event.pop('journal_settlement');event.pop('journal_id',None)
             event['phase']=event['phase'] or 'complete'
+            if event['app_status'] is not None:event['category']=category(event['endpoint'],event['app_status'])
             if event['app_status'] in (401,403):event['auth_state']='denied / forbidden'
             credit=event.pop('credit_delta'); event['payment_state']=event.pop('journal_state') or ('credit charged' if credit is not None and credit<0 else 'quote issued / unpaid' if event['quote_sent'] else 'unpaid / 402' if event['status']==402 or event['app_status']==402 else 'no payment recorded')
             if credit is not None and credit<0:event['amount_microusdc']=-credit;event['network']='service-credit'
@@ -160,6 +183,28 @@ def snapshot(path,ops):
           coalesce(sum(status IN (401,403)),0) denials,coalesce(sum(status=429),0) throttled,
           coalesce(sum(status>=500 OR phase='interrupted'),0) errors,coalesce(round(avg(elapsed_ms)),0) avg_ms,coalesce(sum(phase NOT IN ('complete','interrupted')),0) in_flight
           FROM activity_events WHERE started>=?''',(cut,)).fetchone())
+        # Aggregate retained calls, rather than the visible page of 250.
+        traffic=dict(db.execute('SELECT ('+TRAFFIC_SQL+'),count(*) FROM activity_events WHERE started>=? GROUP BY 1',(cut,)))
+        stats.update(dict(db.execute('''SELECT
+          coalesce(sum('''+QUOTE_SQL+'''),0) quote_calls,
+          coalesce(sum(payment_present=1),0) signed_calls,
+          coalesce(sum(CASE WHEN payment_present IS NOT NULL THEN 1 ELSE 0 END),0) signature_observed_calls,
+          coalesce(sum(('''+QUOTE_SQL+''') AND ('''+TRAFFIC_SQL+''')='quote'),0) nonroutine_quote_calls
+          FROM activity_events WHERE started>=?''',(cut,)).fetchone()))
+        groups=[]
+        # Anonymous clients are aggregates by fixed family, not individuals.
+        for r in db.execute('''WITH recent AS (
+          SELECT *, CASE WHEN agent IS NOT NULL AND agent!='' THEN 'tag:'||agent ELSE 'family:'||coalesce(client,'Unknown client') END AS caller_group,
+          ('''+TRAFFIC_SQL+''') AS traffic_kind FROM activity_events WHERE started>=?
+        ), grouped AS (
+          SELECT caller_group,count(*) AS calls,max(id) AS latest_id, sum(CASE WHEN traffic_kind='payment' THEN 1 ELSE 0 END) AS payment_calls
+          FROM recent GROUP BY caller_group
+        ) SELECT g.caller_group,g.calls,g.payment_calls,r.agent,r.client,r.started,r.operation,r.endpoint,r.category,r.traffic_kind,r.status,r.app_status
+        FROM grouped g JOIN recent r ON r.id=g.latest_id ORDER BY g.latest_id DESC LIMIT 30''',(now-300,)):
+            groups.append(dict(r))
+        active=dict(db.execute('''SELECT count(DISTINCT agent) credential_tags,
+         count(DISTINCT CASE WHEN agent IS NULL OR agent='' THEN coalesce(client,'Unknown client') END) anonymous_families,
+         count(*) calls FROM activity_events WHERE started>=?''',(now-300,)).fetchone())
         hours={r[0]:{'hour':r[0]*3600,'requests':r[1],'errors':r[2]} for r in db.execute("SELECT started/3600,count(*),sum(status>=500 OR phase='interrupted') FROM activity_events WHERE started>=? GROUP BY started/3600",(cut,))}
         # No encrypted object body, request idempotency key, raw journal JSON or owner is returned.
         networks={};services={}; totals=Counter();recent=[]
@@ -175,11 +220,12 @@ def snapshot(path,ops):
                     n=networks.setdefault(net,{'network':net,'service_microusdc':0,'funding_microusdc':0,'seller_microusdc':0,'applied_count':0});n['applied_count']+=1
                     n[{'service':'service_microusdc','credit_topup':'funding_microusdc','delivery':'seller_microusdc'}[kind]]+=amount
                     if kind=='service':
+                        if r['updated']>=cut:totals['service_count_24h']+=1;totals['service_microusdc_24h']+=amount
                         v=services.setdefault(op,{'operation':op,'count':0,'microusdc':0});v['count']+=1;v['microusdc']+=amount
                 if state in ('reserved','uncertain','confirmed'):totals['unresolved']+=1
                 if len(recent)<200:
                     tx=s.get('transaction');addr=q.get('payTo')
                     recent.append({'id':r['id'] if re.fullmatch('[0-9a-f]{64}',r['id'] or '') else None,'kind':kind,'operation':op,'network':net,'amount_microusdc':amount,'state':state,'updated':r['updated'],'transaction':tx if isinstance(tx,str) and TX.fullmatch(tx) else None,'treasury':addr if isinstance(addr,str) and ADDR.fullmatch(addr) else None})
             except (ValueError,TypeError,KeyError,AttributeError):continue
-        return {'generated_at':now,'retention_days':DAYS,'retention_max_events':LIMIT,'events':events,'stats':stats,'hourly':list(hours.values()),'payments':recent,'totals':dict(totals),'networks':list(networks.values()),'services':sorted(services.values(),key=lambda x:x['microusdc'],reverse=True)}
+        return {'generated_at':now,'retention_days':DAYS,'retention_max_events':LIMIT,'events':events,'stats':stats,'traffic':traffic,'recent_callers':groups,'active_callers':active,'hourly':list(hours.values()),'payments':recent,'totals':dict(totals),'networks':list(networks.values()),'services':sorted(services.values(),key=lambda x:x['microusdc'],reverse=True)}
     finally:db.close()
