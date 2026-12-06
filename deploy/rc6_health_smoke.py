@@ -3,6 +3,7 @@ Uses temporary databases, no network, no credentials, and no payments.
 """
 import asyncio
 import importlib.metadata as md
+import json
 import os
 from pathlib import Path
 import sys
@@ -18,7 +19,10 @@ async def run(kind):
             app = create_app(Settings(db_path=str(root/'registry.db'), key_file='', workers=False))
             path = '/registry/healthz'
         elif kind == 'agent':
-            sys.path.insert(0, str(Path(os.getenv('INNERNET_BUILD_APP_DIR','/app'))/'agents'))
+            app_dir = Path(os.getenv('INNERNET_BUILD_APP_DIR','/app'))
+            expected_version = json.loads((app_dir/'agents'/'catalog.json').read_text())['version']
+            assert isinstance(expected_version, str) and expected_version, 'Missing catalog release version'
+            sys.path.insert(0, str(app_dir/'agents'))
             from app import create_app
             # Force a no-payment, no-test-token smoke configuration.
             os.environ.update(AGENT_PAYMENTS_ENABLED='false', AGENT_TOPUPS_ENABLED='false', AGENT_TEST_TOKEN='', AGENT_DELIVERY_SELLERS_JSON='{}', AGENT_WEBHOOK_DESTINATIONS_JSON='{}')
@@ -31,14 +35,15 @@ async def run(kind):
             resp.raise_for_status()
             assert resp.json().get('ok') is True, resp.text
             if kind=='agent':
+                assert resp.json()['version']==expected_version, resp.text
                 resp=await client.get('/v1/services')
                 resp.raise_for_status()
                 assert len(resp.json()['services'])==30
-                assert resp.json()['version']=='1.0.0-rc.13'
+                assert resp.json()['version']==expected_version
                 resp=await client.get('/discovery/openapi.json')
                 resp.raise_for_status()
                 spec=resp.json()
-                assert spec['info']['version']=='1.0.0-rc.13', spec
+                assert spec['info']['version']==expected_version, spec
                 assert spec['paths']=={}, 'Payments must be off during build smoke'
                 sys.path.insert(0, str(Path(os.getenv('INNERNET_BUILD_APP_DIR','/app'))/'deploy'))
                 from agent_route import AgentRoute, PREFIX
@@ -47,7 +52,7 @@ async def run(kind):
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway),base_url=origin) as routed:
                     resp=await routed.get(PREFIX+'/discovery/openapi.json')
                     resp.raise_for_status()
-                    assert resp.json()['info']['version']=='1.0.0-rc.13'
+                    assert resp.json()['info']['version']==expected_version
                     resp=await routed.get(PREFIX+'/.well-known/x402')
                     resp.raise_for_status()
                     assert resp.json()['resources']==[]
@@ -69,7 +74,7 @@ async def run(kind):
                     assert legacy.status_code==200 and legacy.json()['result']['protocolVersion']=='2025-06-18'
                     prompts=await routed.post(PREFIX+'/mcp',headers={'MCP-Protocol-Version':'2025-06-18'},json={'jsonrpc':'2.0','id':6,'method':'prompts/list'})
                     assert prompts.status_code==200 and prompts.json()['result']['prompts']==[]
-                print('RC13 paid discovery + MCP ingress smoke PASS')
+                print(expected_version, 'paid discovery + MCP ingress smoke PASS')
         print(kind, 'health smoke PASS; FastAPI', md.version('fastapi'))
 
 if __name__=='__main__':
