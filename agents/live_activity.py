@@ -218,6 +218,13 @@ def snapshot(path,ops):
         conversion['verified_calls']=stats['verified_calls']
         conversion['signed_rejected_calls']=stats['signed_rejected_calls']
         conversion['signed_error_calls']=stats['signed_error_calls']
+        product_activity=[dict(r) for r in db.execute(
+            "SELECT operation, count(*) calls, coalesce(sum("+candidate+"),0) candidate_quotes,"
+            "coalesce(sum(payment_present=1),0) signed_calls,"
+            "coalesce(sum(payment_present=1 AND coalesce(app_status,status) BETWEEN 400 AND 499),0) rejected,"
+            "coalesce(sum(coalesce(app_status,status)>=500),0) errors "
+            "FROM activity_events WHERE started>=? AND operation IS NOT NULL GROUP BY operation",(cut,)) if r['operation'] in ops]
+        recent_wallets={}; service_counts=Counter()
         groups=[]
         # Anonymous clients are aggregates by fixed family, not individuals.
         for r in db.execute('''WITH recent AS (
@@ -248,10 +255,13 @@ def snapshot(path,ops):
                     n[{'service':'service_microusdc','credit_topup':'funding_microusdc','delivery':'seller_microusdc'}[kind]]+=amount
                     if kind=='service':
                         if r['updated']>=cut:
-                            totals['service_count_24h']+=1;totals['service_microusdc_24h']+=amount
+                            totals['service_count_24h']+=1;totals['service_microusdc_24h']+=amount;service_counts[op]+=1
                             payer=s.get('payer')
                             if isinstance(payer,str) and ADDR.fullmatch(payer):
                                 payer_counts[('evm',payer.lower()) if net.startswith('eip155:') else (net,payer)]+=1
+                                key=(net,payer.lower() if net.startswith('eip155:') else payer)
+                                if key not in recent_wallets and len(recent_wallets)<100:
+                                    recent_wallets[key]={'network':net,'payer':key[1],'last_payment':r['updated'],'service':op,'transaction':s.get('transaction') if isinstance(s.get('transaction'),str) and TX.fullmatch(s['transaction']) else None}
                             else:missing_payer+=1
                         v=services.setdefault(op,{'operation':op,'count':0,'microusdc':0});v['count']+=1;v['microusdc']+=amount
                 if state in ('reserved','uncertain','confirmed'):totals['unresolved']+=1
@@ -260,5 +270,5 @@ def snapshot(path,ops):
                     recent.append({'id':r['id'] if re.fullmatch('[0-9a-f]{64}',r['id'] or '') else None,'kind':kind,'operation':op,'network':net,'amount_microusdc':amount,'state':state,'updated':r['updated'],'transaction':tx if isinstance(tx,str) and TX.fullmatch(tx) else None,'treasury':addr if isinstance(addr,str) and ADDR.fullmatch(addr) else None})
             except (ValueError,TypeError,KeyError,AttributeError):continue
         conversion.update(applied_service_settlements=totals['service_count_24h'],payer_wallets=len(payer_counts),repeat_payer_wallets=sum(v>=2 for v in payer_counts.values()),settlements_without_payer=missing_payer)
-        return {'conversion':conversion,'generated_at':now,'retention_days':DAYS,'retention_max_events':LIMIT,'events':events,'stats':stats,'traffic':traffic,'recent_callers':groups,'active_callers':active,'hourly':list(hours.values()),'payments':recent,'totals':dict(totals),'networks':list(networks.values()),'services':sorted(services.values(),key=lambda x:x['microusdc'],reverse=True)}
+        return {'service_counts_24h':dict(service_counts),'product_activity':product_activity,'known_wallets':list(recent_wallets.values()),'conversion':conversion,'generated_at':now,'retention_days':DAYS,'retention_max_events':LIMIT,'events':events,'stats':stats,'traffic':traffic,'recent_callers':groups,'active_callers':active,'hourly':list(hours.values()),'payments':recent,'totals':dict(totals),'networks':list(networks.values()),'services':sorted(services.values(),key=lambda x:x['microusdc'],reverse=True)}
     finally:db.close()

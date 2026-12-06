@@ -121,6 +121,22 @@ def register(app, *, store: Store, settings, P: str, guard, client_ip, body_json
         guard(request)
         return await call_agent("GET", "")
 
+    @app.get(P + "/api/admin/agents/market")
+    def agent_market(request: Request):
+        admin_session(request)
+        guard(request)
+        limiter.check("agent-market", client_ip(request), 12, 600)
+        from .market_intelligence import catalog_snapshot
+        return JSONResponse(catalog_snapshot(), headers={"Cache-Control":"no-store"})
+
+    @app.get(P + "/api/admin/agents/market/transfers")
+    def agent_market_transfers(request: Request, address: str):
+        admin_session(request)
+        guard(request)
+        limiter.check("agent-market-transfers", client_ip(request), 12, 600)
+        from .market_intelligence import base_transfers
+        return JSONResponse(base_transfers(address), headers={"Cache-Control":"no-store"})
+
     @app.get(P + "/api/admin/agents/control/live")
     async def agent_control_live(request: Request):
         admin_session(request)
