@@ -26,8 +26,8 @@ def test_paid_discovery_and_every_probe(monkeypatch,tmp_path):
     c,f,internal=setup(monkeypatch,tmp_path,prices={OP:7000},disabled=['save_agent_state'])
     spec=c.get(PREFIX+'/discovery/openapi.json').json()
     paths=spec['paths']; assert len(paths)==27
-    assert spec['info']['version']=='1.0.0-rc.13'
-    assert c.get(PREFIX+'/healthz').json()['version']=='1.0.0-rc.13'
+    assert spec['info']['version']=='1.0.0-rc.14'
+    assert c.get(PREFIX+'/healthz').json()['version']=='1.0.0-rc.14'
     assert spec['info']['contact']['email']=='operator@example.org'
     assert spec['servers']==[{'url':ORIGIN}]
     assert paths[PREFIX+'/v1/'+OP]['post']['x-payment-info']['price']['amount']=='0.007'
@@ -56,7 +56,7 @@ def test_signed_execution_still_validates_and_replays(monkeypatch,tmp_path):
     c,f,_=setup(monkeypatch,tmp_path);path=PREFIX+'/v1/'+OP
     q=c.post(path).json();sig=b64({'x402Version':2,'resource':q['resource'],'accepted':q['accepts'][0],'payload':{'signature':'test'}})
     h={**hdr(idem='rc7-test'),'PAYMENT-SIGNATURE':sig}
-    assert c.post(path,json={'sha256':'a'*64},headers={'PAYMENT-SIGNATURE':sig}).status_code==401
+    assert c.post(PREFIX+'/v1/store_encrypted_object',json={},headers={'PAYMENT-SIGNATURE':b64({'x402Version':2,'resource':{'url':ORIGIN+PREFIX+'/v1/store_encrypted_object'},'accepted':q['accepts'][0],'payload':{'signature':'test'}})}).status_code==401
     assert c.post(path,json={},headers=h).status_code==422
     assert f.settles==0
     r=c.post(path,json={'sha256':'a'*64},headers=h);assert r.status_code==200,r.text

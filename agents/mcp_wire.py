@@ -88,4 +88,4 @@ def negotiate_legacy(params,headers=None):
  return version if version in LEGACY else LEGACY[-1]
 def discover(instructions):return {'supportedVersions':list(SUPPORTED),'capabilities':capabilities(),'instructions':instructions}
 def complete(result,info,modern):
- return {**result,'resultType':'complete','_meta':{SERVER:info}} if modern else result
+ return {**result,'resultType':'complete','_meta':{**result.get('_meta',{}),SERVER:info}} if modern else result

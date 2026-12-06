@@ -42,7 +42,7 @@ class Compatibility(unittest.TestCase):
                     self.assertEqual((r.status_code,r.json()['error']['code']),(404,-32601))
                 b,h=modern('notifications/initialized');b.pop('id')
                 self.assertEqual(c.post('/mcp',json=b,headers={**h,'User-Agent':ua}).status_code,400)
-                b,h=modern('tools/call',{'name':'innernet_create_timestamp_proof','arguments':{'sha256':'a'*64,'idempotency_key':'unpaid'}})
+                b,h=modern('tools/call',{'name':'innernet_store_encrypted_object','arguments':{'idempotency_key':'unpaid'}})
                 r=c.post('/mcp',json=b,headers={**h,'User-Agent':ua})
                 self.assertTrue(r.json()['result']['isError'])
             # Unknown version strings must not become stored client text.

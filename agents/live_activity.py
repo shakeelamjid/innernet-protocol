@@ -50,7 +50,7 @@ def init(db):
       CREATE INDEX IF NOT EXISTS activity_journal_updated ON settlement_journal(updated DESC,id DESC);
     ''')
     columns={r[1] for r in db.execute('PRAGMA table_info(activity_events)')}
-    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','rpc_error_code':'INTEGER','mcp_revision':'TEXT','mcp_diagnostic':'TEXT'}.items():
+    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','payment_verified':'INTEGER','rpc_error_code':'INTEGER','mcp_revision':'TEXT','mcp_diagnostic':'TEXT'}.items():
         if name not in columns:db.execute(f'ALTER TABLE activity_events ADD COLUMN {name} {kind}')
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS activity_call_id ON activity_events(call_id)')
     # Rows left open by a previous process are not successful requests.
@@ -121,7 +121,7 @@ class Activity:
             self.dropped+=1;self.health['dropped_writes']=self.dropped
             if self.dropped==1 or self.dropped%100==0:LOG.warning('Activity write failed; dropped events=%d',self.dropped)
     def update(self,call_id,fields):
-        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','rpc_error_code','mcp_revision','mcp_diagnostic'}
+        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','payment_present','payment_verified','rpc_error_code','mcp_revision','mcp_diagnostic'}
         fields={k:v for k,v in fields.items() if k in allowed}
         if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32700,-32600,-32601,-32602,-32002,-32020,-32022):fields.pop('rpc_error_code')
         if 'mcp_revision' in fields and fields['mcp_revision'] is not None and not (isinstance(fields['mcp_revision'],str) and (fields['mcp_revision']=='unrecognized' or re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',fields['mcp_revision']))):fields.pop('mcp_revision')
@@ -156,7 +156,7 @@ class Activity:
         try:await self.app(scope,receive,observe)
         finally:
             endpoint=route_name(scope,self.ops)
-            fields=dict(endpoint=endpoint,category=category(endpoint,status),status=status,quote_sent=int(quote_sent),elapsed_ms=int((time.monotonic()-clock)*1000),phase='complete' if status is not None else 'interrupted')
+            fields=dict(endpoint=endpoint,category=category(endpoint,status),status=status,quote_sent=int(quote_sent or scope.get('state',{}).get('mcp_quote_sent',False)),elapsed_ms=int((time.monotonic()-clock)*1000),phase='complete' if status is not None else 'interrupted')
             if status in (401,403):fields['auth_state']='denied / forbidden'
             await run_in_threadpool(self.update,call_id,fields)
 
@@ -195,6 +195,9 @@ def snapshot(path,ops):
         stats.update(dict(db.execute('''SELECT
           coalesce(sum('''+QUOTE_SQL+'''),0) quote_calls,
           coalesce(sum(payment_present=1),0) signed_calls,
+          coalesce(sum(payment_verified=1),0) verified_calls,
+          coalesce(sum(payment_present=1 AND coalesce(app_status,status) BETWEEN 400 AND 499),0) signed_rejected_calls,
+          coalesce(sum(payment_present=1 AND coalesce(app_status,status)>=500),0) signed_error_calls,
           coalesce(sum(CASE WHEN payment_present IS NOT NULL THEN 1 ELSE 0 END),0) signature_observed_calls,
           coalesce(sum(('''+QUOTE_SQL+''') AND ('''+TRAFFIC_SQL+''')='quote'),0) nonroutine_quote_calls
           FROM activity_events WHERE started>=?''',(cut,)).fetchone()))

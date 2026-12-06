@@ -17,7 +17,7 @@ def bazaar(schema):
  return {'info':{'input':{'type':'http','method':'POST','bodyType':'json','body':example(schema)},'output':{'type':'json'}},'schema':{'$schema':'https://json-schema.org/draft/2020-12/schema','type':'object','properties':{'input':{'type':'object','properties':{'type':{'const':'http'},'method':{'enum':['POST','PUT','PATCH']},'bodyType':{'const':'json'},'body':{'type':'object'}},'required':['type','method','bodyType','body'],'additionalProperties':False},'output':{'type':'object','properties':{'type':{'const':'json'}},'required':['type']}},'required':['input']}}
 
 def quote(origin,s,accepts,schema):
- return {'x402Version':2,'resource':{'url':origin+s['path'],'description':s['description'],'mimeType':'application/json'},'accepts':accepts,'extensions':{'bazaar':bazaar(schema)}}
+ return {'x402Version':2,'resource':{'url':origin+s['path'],'description':s['description']+(' Wallet-only public proof; retain the proof and receipt.' if s['mode']=='proof' else ' Private operation: generate and retain a local 32-byte base64url bearer credential for execution and future access.'),'mimeType':'application/json'},'accepts':accepts,'extensions':{'bazaar':bazaar(schema)}}
 
 
 def paid_openapi(origin, version, services, schema, accepts, email=''):
@@ -26,16 +26,16 @@ def paid_openapi(origin, version, services, schema, accepts, email=''):
  import re
  u=urlsplit(origin)
  info={'title':'INNERNET Agent Services','version':version,
-       'description':'Client-encrypted information exchange and trust services. Public x402 v2 payments in USDC. Quotes are free; authenticated execution requires a locally generated persistent bearer credential and a stable idempotency key.',
+       'description':'Client-encrypted information exchange and trust services. Public x402 v2 payments in USDC. Quotes are free. Wallet-only digest proofs; private services require a locally generated bearer credential. Direct x402 retries can use payment-derived idempotency.',
        'contact':{'name':'INNERNET','url':u.scheme+'://'+u.netloc+'/agents/'}}
  if email and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email):info['contact']['email']=email
  paths={}
  for s in services:
   amount=s['price_microusdc']; price=f'{amount//1000000}.{amount%1000000:06d}'.rstrip('0').rstrip('.')
   paths[u.path.rstrip('/')+s['path']]={'post':{
-   'operationId':s['operation'],'summary':s['name'],'description':s['description']+' Generate a random 32-byte base64url bearer credential locally and retain it for retrieval; use the same idempotency key on retries. Client-side encryption required where applicable.',
-   'tags':[s['category']], 'security':[{'agentBearer':[],'x402Payment':[]}],
-   'parameters':[{'name':'Idempotency-Key','in':'header','required':True,'schema':{'type':'string','pattern':'^[a-zA-Z0-9_.:-]{1,96}$'}}],
+   'operationId':s['operation'],'summary':s['name'],'description':s['description']+(' Wallet-only purchase; keep returned signed proof and receipt.' if s['mode']=='proof' else ' Generate a random 32-byte base64url bearer credential locally and retain it for retrieval. Encrypt locally where applicable.')+' Reuse the same payment and body on retries.',
+   'tags':[s['category']], 'security':([{'x402Payment':[]},{'agentBearer':[],'x402Payment':[]}] if s['mode']=='proof' else [{'agentBearer':[],'x402Payment':[]}]),
+   'parameters':[{'name':'Idempotency-Key','in':'header','required':False,'schema':{'type':'string','pattern':'^[a-zA-Z0-9_.:-]{1,96}$'}}],
    'requestBody':{'required':True,'content':{'application/json':{'schema':schema(s)}}},
    'responses':{'200':{'description':'Service completed or original result recovered','content':{'application/json':{'schema':{'type':'object'}}}},'402':{'description':'x402 payment challenge','headers':{'PAYMENT-REQUIRED':{'schema':{'type':'string'}}},'content':{'application/json':{'schema':{'type':'object'}}}},'401':{'description':'Valid bearer credential required for execution'},'409':{'description':'Request conflict or pending settlement'},'422':{'description':'Invalid service input'},'503':{'description':'Service unavailable'}},
    'x-payment-info':{'protocols':['x402'],'price':{'mode':'fixed','currency':'USD','amount':price}},

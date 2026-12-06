@@ -199,7 +199,7 @@ def create_app(path=None,payments=None,dev_token=None):
    'funding_minimum_microusdc':funding.MIN,'funding_maximum_microusdc':funding.MAX,
    'oauth_configured':bool(oauth.client),'oauth_metadata_url':origin+'/.well-known/oauth-protected-resource/mcp' if oauth.client else None,'oauth_funding_url':origin+'/mcp/funding' if oauth.client and funding.enabled_for(pay) else None,'mcp_protocol_versions':list(mcp_wire.SUPPORTED),
    'mcp_transport':'POST JSON-RPC over streamable HTTP; no server-initiated SSE stream. GET/HEAD can return 405.',
-   'direct_x402':{'registration_required':False,'available':public_mode(),'credential':'Generate locally with secrets.token_urlsafe(32); retain privately for later access. Send Authorization: Bearer <credential>.','idempotency':'Generate and retain a unique Idempotency-Key per operation; reuse the same key and exact encrypted body on retries.','payment':'Use the current 402 quote and an authorized local wallet signer. Never send a wallet private key. Check request status before retrying a payment.'},
+   'direct_x402':{'registration_required':False,'available':public_mode(),'credential':'Private services: generate locally with secrets.token_urlsafe(32); retain privately for later access. Send Authorization: Bearer <credential>. Public digest proofs need no bearer.','idempotency':'Optional for direct x402; recommended for private operations and status lookup, required for credit calls. Retain the same key if supplied, exact request body and signed payment for retries.','public_proofs':'Timestamp, integrity and signed receipt proofs support wallet-only payment without registration or bearer. Retain returned proof and receipt; no private retrieval credential is issued.','mcp_payment':'Retry tools/call with params._meta[x402/payment] containing the payment payload.','payment':'Use the current 402 quote and an authorized local wallet signer. Never send a wallet private key. For authenticated requests with a known idempotency key, check request status. For wallet-only proofs replay the exact same payment and body; never create another payment after an uncertain outcome.'},
    'managed_mcp':{'steps':['Create an account in the console and save recovery credential offline.','Create an agent and issue a separate funding key and a budgeted write key.','Fund the agent using a local wallet and funding key.','Configure MCP with the write key as Authorization: Bearer <key>; service calls debit credits.'],'oauth':'External OAuth issuer required for automatic OAuth onboarding; manual header clients can use a managed key. No automatic account linking.'},
    'links':{k:origin+v for k,v in {'console':'/console','catalog':'/v1/services','payment_readiness':'/v1/payment-readiness','funding_options':'/v1/credits/funding-options','mcp':'/mcp','paid_openapi':'/discovery/openapi.json','a2a':'/a2a/v1/agent-card.json'}.items()},
    'available_service_count':sum(service_availability(x)=='implemented' for x in OPS.values()),
@@ -228,12 +228,48 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/.well-known/x402')
  def discovery():
   services,offers=public_offers()
-  return {'version':1,'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in services],'catalog':origin+'/v1/services','openapi':origin+'/discovery/openapi.json','api_reference':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'},'onboarding':origin+'/v1/onboarding-guide','instructions':'Free quotes; generate and retain a private random 32-byte base64url bearer credential and stable idempotency key for paid execution.'}
+  return {'version':1,'x402Version':2,'name':'INNERNET Agent Services','resources':[origin+s['path'] for s in services],'catalog':origin+'/v1/services','openapi':origin+'/discovery/openapi.json','api_reference':origin+'/openapi.json','mcp':{'url':origin+'/mcp','transport':'streamable-http'},'onboarding':origin+'/v1/onboarding-guide','instructions':'Free quotes; wallet-only digest proofs. Private services require a locally generated bearer credential. Native x402 REST and MCP payment supported.'}
+ def payment_quote(s):
+  accepts=available(s['price_microusdc'])
+  if not accepts: fail(503,'No configured payment network is available')
+  required=discovery_meta.quote(origin,s,accepts,schema(s))
+  return required
+ def challenge(required):
+  return JSONResponse(required,402,headers={'PAYMENT-REQUIRED':b64(required)})
  def process(op,b,r):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
-  s=OPS[op]; who=owner(r)
+  s=OPS[op]
+  live_activity.note(r,phase='validating',quote_microusdc=s['price_microusdc'])
+  sig=getattr(r.state,'mcp_payment',None) or r.headers.get('payment-signature')
+  anonymous=not r.headers.get('authorization') and not getattr(r.state,'managed_key',None) and not getattr(r.state,'oauth_owner',None)
+  direct=public_service(s) and not getattr(r.state,'use_credit',False) and r.headers.get('x-innernet-billing')!='credit'
+  public_proof=anonymous and direct and s['mode']=='proof'
+  p=req=None; payhash=None
+  if sig and direct:
+   if len(sig)>65536: fail(400,'Payment header too large')
+   try:
+    p=unb64(sig); network=p['accepted']['network']
+    if not isinstance(network,str) or not isinstance(p['payload'],dict) or p['x402Version']!=2 or ('resource' in p and p['resource'] is not None and p['resource']['url']!=origin+s['path']):raise ValueError()
+    payhash=sha(canon([network,p['payload']]))
+   except (ValueError,KeyError,TypeError,AttributeError,AssertionError):fail(402,'Invalid payment authorization')
+  if public_proof:
+   # No persistent owner or private access credential is created for a wallet-only proof.
+   # A payment payload may later be public on chain, so never use it as a bearer.
+   if not sig:
+    prepare(s,b,'public-proof')
+    return challenge(payment_quote(s))
+   who='public-proof:'+payhash
+   idem='x402:'+payhash
+  else:
+   who=owner(r)
+   explicit=idem_for(r)
+   if not explicit and direct and not sig:
+    if op in paused:fail(503,'Service paused for new requests')
+    prepare(s,b,who)
+    return challenge(payment_quote(s))
+   idem=text(explicit or ('x402:'+payhash if payhash else ''),LABEL)
   if (policy or {}).get('mode')=='pilot' and not secrets.compare_digest(who,policy.get('pilot_sha256','')): fail(403,'Restricted payment pilot')
-  idem=text(idem_for(r),LABEL); live_activity.correlate(r,who,idem,op); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
+  live_activity.correlate(r,who,idem,op); fingerprint=sha(canon([op,b])); now=int(time.time()); bypass=bool(devhash and secrets.compare_digest(who,devhash))
   use_credit=bool(getattr(r.state,'use_credit',False) or r.headers.get('x-innernet-billing')=='credit') and not bypass
   live_activity.note(r,phase='validating',quote_microusdc=s['price_microusdc'],billing='credit' if use_credit else 'test' if bypass else 'x402')
   if getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes: fail(403,'agents:write scope required')
@@ -249,23 +285,23 @@ def create_app(path=None,payments=None,dev_token=None):
     fail(409,'Request pending or settlement uncertain; check request status, do not use a new key.')
   if op in paused: fail(503,'Service paused for new requests')
   payload,expires,at,cap=prepare(s,b,who)
-  sig=r.headers.get('payment-signature'); p=req=None
   if use_credit and sig: fail(400,'Choose credit or x402, not both')
   if not bypass and not use_credit:
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
    required=discovery_meta.quote(origin,s,accepts,schema(s))
-   if not sig: return JSONResponse(required,402,headers={'PAYMENT-REQUIRED':b64(required)})
+   if not sig: return challenge(required)
    if len(sig)>65536: fail(400,'Payment header too large')
    try:
-    p=unb64(sig); req=next(a for a in accepts if a==p['accepted'])
-    if p['x402Version']!=2 or p['resource']['url']!=required['resource']['url'] or not isinstance(p['payload'],dict): raise ValueError('Invalid payment')
+    p=p or unb64(sig); req=next(a for a in accepts if a==p['accepted'])
+    if p['x402Version']!=2 or ('resource' in p and p['resource'] is not None and p['resource']['url']!=required['resource']['url']) or not isinstance(p['payload'],dict): raise ValueError('Invalid payment')
    except (ValueError,KeyError,StopIteration,TypeError,AttributeError,AssertionError): fail(402,'Payment does not match the current quote')
    p['extensions']=required['extensions']
-   live_activity.note(r,phase='verifying payment')
+   live_activity.note(r,phase='verifying payment',payment_verified=0)
    try: verified=pay.verify(p,req)
    except Exception: fail(503,'Payment verification unavailable')
    if verified.get('isValid') is not True: fail(402,'Payment verification failed')
+   live_activity.note(r,payment_verified=1)
   # Reserve storage and replay key before making any irreversible call.
   obj=secrets.token_hex(32); payhash=sha(canon([req['network'],p['payload']])) if p else None
   with lock,db:
@@ -350,7 +386,7 @@ def create_app(path=None,payments=None,dev_token=None):
    return JSONResponse(q,402,headers={'PAYMENT-REQUIRED':b64(q)})
   return quote
  for op,s in OPS.items(): app.add_api_route(s['path'],quote_route(s),methods=['GET'],include_in_schema=False)
- for op,s in OPS.items(): app.add_api_route(s['path'],route(op),methods=['POST'],operation_id=op,summary=s['name'],description=s['description'],openapi_extra={'parameters':[{'name':'Authorization','in':'header','required':True,'schema':{'type':'string'}},{'name':'Idempotency-Key','in':'header','required':True,'schema':{'type':'string'}},{'name':'PAYMENT-SIGNATURE','in':'header','required':False,'schema':{'type':'string'}}],'requestBody':{'content':{'application/json':{'schema':schema(s)}}}})
+ for op,s in OPS.items(): app.add_api_route(s['path'],route(op),methods=['POST'],operation_id=op,summary=s['name'],description=s['description'],openapi_extra={'parameters':[{'name':'Authorization','in':'header','required':s['mode']!='proof','schema':{'type':'string'}},{'name':'Idempotency-Key','in':'header','required':False,'schema':{'type':'string'}},{'name':'PAYMENT-SIGNATURE','in':'header','required':False,'schema':{'type':'string'}}],'requestBody':{'content':{'application/json':{'schema':schema(s)}}}})
  def fetch(who,obj):
   return db.execute("SELECT * FROM objects WHERE id=? AND owner=? AND state='active' AND expires>?",(obj,who,int(time.time()))).fetchone()
  can_redeem,get_workflow,workflow_action,resolve_identity=workflows.install(app,db,lock,owner=owner,text=text,LABEL=LABEL,fail=fail,ciphertext=ciphertext,signed=signed,canon=canon,sha=sha,fetch=fetch)
@@ -406,7 +442,8 @@ def create_app(path=None,payments=None,dev_token=None):
  def mcp_schema(s):
   base=schema(s)
   base['properties']['idempotency_key']={'type':'string','description':'Unique stable request ID. Reuse for retry.','maxLength':96}
-  base['required'].append('idempotency_key')
+  # Required for credits; optional for direct x402 where the payment supplies a replay key.
+  base['properties']['idempotency_key']['description']+=' Required for credits; optional for direct x402.'
   return base
  @app.api_route('/mcp',methods=['GET','HEAD','DELETE'],include_in_schema=False)
  def mcp_get(): return Response(status_code=405,headers={'Allow':'POST'})
@@ -440,7 +477,7 @@ def create_app(path=None,payments=None,dev_token=None):
     live_activity.note(r,mcp_diagnostic='retired lifecycle notification')
    return Response(status_code=400)
   info=mcp_wire.identity('innernet-agent-services',CAT['version'])
-  instructions='Call innernet_onboarding for free connection and funding guidance. Managed write keys debit credits; direct wallet x402 execution uses REST. Persist idempotency keys and encrypt data locally.'
+  instructions='Call innernet_onboarding for free connection and funding guidance. Managed write keys debit credits; direct wallet x402 works in REST and MCP. Public digest proofs need no credential; private services require a retained bearer. Encrypt data locally.'
   def reply(payload):
    # Finite, request-scoped SSE for legacy clients that request only event-stream.
    # No session, background stream or replay buffer is claimed.
@@ -477,7 +514,7 @@ def create_app(path=None,payments=None,dev_token=None):
    free=[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}},{'name':'innernet_onboarding','description':'Free connection check and authentication, payment and funding setup instructions. Does not charge or create data.','inputSchema':{'type':'object','properties':{},'additionalProperties':False},'annotations':{'readOnlyHint':True,'openWorldHint':False}}]
    managed=getattr(r.state,'managed_key',None)
    read_only=bool(managed and managed['scope']=='read') or bool(getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes)
-   creation=[] if read_only else [{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC. Managed write keys use credits; direct wallet x402 uses REST. Supply a stable idempotency_key. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items() if service_availability(s)=='implemented' and s['mode'] not in ('paid_delivery','webhook')]
+   creation=[] if read_only else [{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC. Managed write keys use credits; direct x402 accepts MCP payment metadata. Public digest proofs require no bearer; private services require a retained bearer. Supply a stable idempotency_key for credit calls. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items() if service_availability(s)=='implemented' and s['mode'] not in ('paid_delivery','webhook')]
    return ok({'tools':[mcp_metadata.decorate(x) for x in free]+[mcp_metadata.decorate(x,x['name'][9:]) for x in creation]+[mcp_metadata.decorate(x) for x in followups if not read_only or x['name']!='innernet_workflow_action']})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})
@@ -505,11 +542,24 @@ def create_app(path=None,payments=None,dev_token=None):
       result=workflow_action(obj,args['action'],args['body'],r)
     except HTTPException as e: live_activity.note(r,app_status=e.status_code); return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
    elif name.startswith('innernet_') and name[9:] in OPS:
+    meta=params.get('_meta',{})
+    if not isinstance(meta,dict):return err(-32602,'Invalid metadata')
+    if 'x402/payment' in meta:
+     payment=meta['x402/payment']
+     if not isinstance(payment,dict) or r.headers.get('payment-signature'):return err(-32602,'Supply exactly one payment authorization')
+     if getattr(r.state,'use_credit',False) or r.headers.get('x-innernet-billing')=='credit':return err(-32602,'Credit keys cannot submit wallet payments')
+     encoded=b64(payment)
+     if len(encoded)>65536:return err(-32602,'Payment authorization too large')
+     r.state.mcp_payment=encoded;live_activity.note(r,payment_present=1)
     try: out=process(name[9:],args,r)
     except HTTPException as e: live_activity.note(r,app_status=e.status_code); return ok({'isError':True,'content':[{'type':'text','text':str(e.detail)}]})
     live_activity.note(r,app_status=out.status_code)
-    if out.status_code==402: return ok({'isError':True,'content':[{'type':'text','text':'Payment required. Use the REST SDK with an authorized x402 wallet. '+out.body.decode()}]})
     result=json.loads(out.body)
+    if out.status_code==402:
+     r.state.mcp_quote_sent=True
+     return ok({'isError':True,'structuredContent':result,'content':[{'type':'text','text':json.dumps(result,separators=(',',':'))}]})
+    if out.headers.get('PAYMENT-RESPONSE'):
+     return ok({'content':[{'type':'text','text':json.dumps(result)}],'structuredContent':result,'_meta':{'x402/payment-response':unb64(out.headers['PAYMENT-RESPONSE'])}})
    else: return err(-32602,'Unknown tool')
    return ok({'content':[{'type':'text','text':json.dumps(result)}],'structuredContent':result})
   return err(-32601,'Method not found')

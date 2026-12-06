@@ -27,7 +27,7 @@ class Wire(unittest.TestCase):
             path=PREFIX+'/mcp'
             b,h=modern('server/discover');r=c.post(path,json=b,headers=h)
             self.assertEqual(r.status_code,200,r.text)
-            d=r.json()['result'];self.assertIn(MODERN,d['supportedVersions']);self.assertEqual(d['resultType'],'complete');self.assertEqual(d['_meta'][SERVER]['version'],'1.0.0-rc.13')
+            d=r.json()['result'];self.assertIn(MODERN,d['supportedVersions']);self.assertEqual(d['resultType'],'complete');self.assertEqual(d['_meta'][SERVER]['version'],'1.0.0-rc.14')
             b,h=modern('tools/list');r=c.post(path,json=b,headers=h);self.assertEqual(r.status_code,200,r.text)
             self.assertIn('innernet_onboarding',[t['name'] for t in r.json()['result']['tools']])
             b,h=modern('tools/call',{'name':'innernet_onboarding','arguments':{}})
