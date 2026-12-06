@@ -54,7 +54,7 @@ class Buyer(unittest.TestCase):
             self.assertEqual(r,self.rpc(op,body,p,version))
         self.assertEqual(self.f.settles,2)
         private=self.rpc('store_encrypted_object',{},version='2025-06-18')
-        self.assertTrue(private['isError']);self.assertIn('bearer token',private['content'][0]['text'])
+        self.assertTrue(private['isError']);self.assertIn('BEFORE authorizing payment',private['structuredContent']['error'])
         h={'Authorization':'Bearer '+secrets.token_urlsafe(32)}
         # Authenticated direct wallet purchase needs no manually supplied idempotency key.
         q=self.rpc(op,body,headers=h)

@@ -190,7 +190,12 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/healthz')
  def health(): return {'ok':True,'version':CAT['version'],'test_mode':bool(devhash)}
  @app.get('/v1/services')
- def catalog(): return {**CAT,'services':[dict(s, input_schema=schema(s), availability=service_availability(s)) if s['status']=='implemented' else s for s in CAT['services']]}
+ def catalog(): return {**CAT,'services':[dict(s, input_schema=mcp_metadata.document_schema(schema(s)), availability=service_availability(s), access=discovery_meta.access_requirements(s), example_input=discovery_meta.example(schema(s)), preview_url=origin+'/v1/preview?operation='+s['operation']) if s['status']=='implemented' else s for s in CAT['services']]}
+ @app.get('/v1/preview')
+ def preview(operation:str='create_timestamp_proof'):
+  if operation not in OPS:fail(404,'Unknown service')
+  s=OPS[operation]
+  return {'free':True,'charged':False,'operation':operation,'name':s['name'],'description':s['description'],'price_microusdc':s['price_microusdc'],'availability':service_availability(s),'method':'POST','url':origin+s['path'],'access':discovery_meta.access_requirements(s),'example_input':discovery_meta.example(schema(s)),'result_fields':(['id','operation','proof','receipt','expires_at'] if s['mode']=='proof' else ['id','operation','receipt','expires_at']),'note':'Illustration only: does not create, sign, store, encrypt your data or settle anything. Example values are public.'}
  @app.get('/v1/onboarding-guide')
  def onboarding_guide():
   mode=(policy or {}).get('mode','legacy' if not isinstance(pay,Payments) or pay.enabled else 'off')
@@ -201,7 +206,8 @@ def create_app(path=None,payments=None,dev_token=None):
    'mcp_transport':'POST JSON-RPC over streamable HTTP; no server-initiated SSE stream. GET/HEAD can return 405.',
    'direct_x402':{'registration_required':False,'available':public_mode(),'credential':'Private services: generate locally with secrets.token_urlsafe(32); retain privately for later access. Send Authorization: Bearer <credential>. Public digest proofs need no bearer.','idempotency':'Optional for direct x402; recommended for private operations and status lookup, required for credit calls. Retain the same key if supplied, exact request body and signed payment for retries.','public_proofs':'Timestamp, integrity and signed receipt proofs support wallet-only payment without registration or bearer. Retain returned proof and receipt; no private retrieval credential is issued.','mcp_payment':'Retry tools/call with params._meta[x402/payment] containing the payment payload.','payment':'Use the current 402 quote and an authorized local wallet signer. Never send a wallet private key. For authenticated requests with a known idempotency key, check request status. For wallet-only proofs replay the exact same payment and body; never create another payment after an uncertain outcome.'},
    'managed_mcp':{'steps':['Create an account in the console and save recovery credential offline.','Create an agent and issue a separate funding key and a budgeted write key.','Fund the agent using a local wallet and funding key.','Configure MCP with the write key as Authorization: Bearer <key>; service calls debit credits.'],'oauth':'External OAuth issuer required for automatic OAuth onboarding; manual header clients can use a managed key. No automatic account linking.'},
-   'links':{k:origin+v for k,v in {'console':'/console','catalog':'/v1/services','payment_readiness':'/v1/payment-readiness','funding_options':'/v1/credits/funding-options','mcp':'/mcp','paid_openapi':'/discovery/openapi.json','a2a':'/a2a/v1/agent-card.json'}.items()},
+   'links':{k:origin+v for k,v in {'console':'/console','catalog':'/v1/services','preview':'/v1/preview','payment_readiness':'/v1/payment-readiness','funding_options':'/v1/credits/funding-options','mcp':'/mcp','paid_openapi':'/discovery/openapi.json','a2a':'/a2a/v1/agent-card.json'}.items()},
+   'recommended_first_purchase':{'operation':'create_timestamp_proof','reason':'Wallet-only; no account, bearer or encryption setup. Hash a non-sensitive test string locally, request a quote and pay only if authorized.','preview':origin+'/v1/preview?operation=create_timestamp_proof'},
    'available_service_count':sum(service_availability(x)=='implemented' for x in OPS.values()),
    'note':'Connectivity and configuration only. No payment or settlement is attempted.'}
  @app.get('/v1/networks')
@@ -224,7 +230,7 @@ def create_app(path=None,payments=None,dev_token=None):
  @app.get('/discovery/openapi.json',include_in_schema=False)
  def paid_discovery_schema():
   services,offers=public_offers()
-  return discovery_meta.paid_openapi(origin,CAT['version'],services,schema,offers,os.getenv('AGENT_CONTACT_EMAIL','').strip())
+  return discovery_meta.paid_openapi(origin,CAT['version'],services,lambda s:mcp_metadata.document_schema(schema(s)),offers,os.getenv('AGENT_CONTACT_EMAIL','').strip())
  @app.get('/.well-known/x402')
  def discovery():
   services,offers=public_offers()
@@ -232,18 +238,23 @@ def create_app(path=None,payments=None,dev_token=None):
  def payment_quote(s):
   accepts=available(s['price_microusdc'])
   if not accepts: fail(503,'No configured payment network is available')
-  required=discovery_meta.quote(origin,s,accepts,schema(s))
+  required=discovery_meta.quote(origin,s,accepts,mcp_metadata.document_schema(schema(s)))
   return required
  def challenge(required):
   return JSONResponse(required,402,headers={'PAYMENT-REQUIRED':b64(required)})
  def process(op,b,r):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
   s=OPS[op]
-  live_activity.note(r,phase='validating',quote_microusdc=s['price_microusdc'])
+  live_activity.note(r,phase='validating',operation=op,quote_microusdc=s['price_microusdc'])
   sig=getattr(r.state,'mcp_payment',None) or r.headers.get('payment-signature')
   anonymous=not r.headers.get('authorization') and not getattr(r.state,'managed_key',None) and not getattr(r.state,'oauth_owner',None)
   direct=public_service(s) and not getattr(r.state,'use_credit',False) and r.headers.get('x-innernet-billing')!='credit'
   public_proof=anonymous and direct and s['mode']=='proof'
+  if anonymous and direct and not sig and not public_proof:
+   # Price discovery only. A signed private request still requires the owner's credential.
+   q=payment_quote(s)
+   q['error']='Private service: configure and retain Authorization: Bearer <random 32-byte base64url credential> BEFORE authorizing payment. No registration required. This is a price quote, not execution.'
+   return challenge(q)
   p=req=None; payhash=None
   if sig and direct:
    if len(sig)>65536: fail(400,'Payment header too large')
@@ -289,7 +300,7 @@ def create_app(path=None,payments=None,dev_token=None):
   if not bypass and not use_credit:
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
-   required=discovery_meta.quote(origin,s,accepts,schema(s))
+   required=discovery_meta.quote(origin,s,accepts,mcp_metadata.document_schema(schema(s)))
    if not sig: return challenge(required)
    if len(sig)>65536: fail(400,'Payment header too large')
    try:
@@ -382,7 +393,7 @@ def create_app(path=None,payments=None,dev_token=None):
    if not r.headers.get('authorization') and not public_service(s): fail(403,'Service not publicly offered')
    accepts=available(s['price_microusdc'])
    if not accepts: fail(503,'No configured payment network is available')
-   q=discovery_meta.quote(origin,s,accepts,schema(s))
+   q=discovery_meta.quote(origin,s,accepts,mcp_metadata.document_schema(schema(s)))
    return JSONResponse(q,402,headers={'PAYMENT-REQUIRED':b64(q)})
   return quote
  for op,s in OPS.items(): app.add_api_route(s['path'],quote_route(s),methods=['GET'],include_in_schema=False)
@@ -511,10 +522,10 @@ def create_app(path=None,payments=None,dev_token=None):
    if not isinstance(params.get('uri'),str):return err(-32602,'Invalid resource URI')
    return err(-32602 if modern else -32002,'Resource not found')
   if method=='tools/list':
-   free=[{'name':'innernet_list_services','description':'List INNERNET services and prices','inputSchema':{'type':'object','properties':{}}},{'name':'innernet_onboarding','description':'Free connection check and authentication, payment and funding setup instructions. Does not charge or create data.','inputSchema':{'type':'object','properties':{},'additionalProperties':False},'annotations':{'readOnlyHint':True,'openWorldHint':False}}]
+   free=[{'name':'innernet_list_services','description':'List INNERNET services, prices, credential requirements and free sample-input preview URLs. Try create_timestamp_proof first for wallet-only payment.','inputSchema':{'type':'object','properties':{}}},{'name':'innernet_onboarding','description':'Free connection check and authentication, payment and funding setup instructions. Does not charge or create data.','inputSchema':{'type':'object','properties':{},'additionalProperties':False},'annotations':{'readOnlyHint':True,'openWorldHint':False}}]
    managed=getattr(r.state,'managed_key',None)
    read_only=bool(managed and managed['scope']=='read') or bool(getattr(r.state,'oauth_owner',None) and 'agents:write' not in r.state.scopes)
-   creation=[] if read_only else [{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC. Managed write keys use credits; direct x402 accepts MCP payment metadata. Public digest proofs require no bearer; private services require a retained bearer. Supply a stable idempotency_key for credit calls. Client-encrypted inputs only.','inputSchema':mcp_schema(s)} for op,s in OPS.items() if service_availability(s)=='implemented' and s['mode'] not in ('paid_delivery','webhook')]
+   creation=[] if read_only else [{'name':'innernet_'+op,'description':s['description']+' Cost: '+str(s['price_microusdc'])+' micro-USDC. Managed write keys use credits; direct x402 accepts MCP payment metadata. '+('Wallet-only: no registration or bearer; retain the signed result.' if s['mode']=='proof' else 'Private: configure a locally generated bearer BEFORE signing payment; retain it for retrieval. Encrypt locally where applicable.')+' Supply a stable idempotency_key for credit calls.','inputSchema':mcp_schema(s)} for op,s in sorted(OPS.items(),key=lambda item:item[1]['mode']!='proof') if service_availability(s)=='implemented' and s['mode'] not in ('paid_delivery','webhook')]
    return ok({'tools':[mcp_metadata.decorate(x) for x in free]+[mcp_metadata.decorate(x,x['name'][9:]) for x in creation]+[mcp_metadata.decorate(x) for x in followups if not read_only or x['name']!='innernet_workflow_action']})
   if method=='tools/call':
    name=params.get('name',''); args=params.get('arguments',{})

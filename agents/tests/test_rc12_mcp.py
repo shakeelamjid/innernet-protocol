@@ -45,6 +45,10 @@ class Compatibility(unittest.TestCase):
                 b,h=modern('tools/call',{'name':'innernet_store_encrypted_object','arguments':{'idempotency_key':'unpaid'}})
                 r=c.post('/mcp',json=b,headers={**h,'User-Agent':ua})
                 self.assertTrue(r.json()['result']['isError'])
+                self.assertIn('accepts',r.json()['result']['structuredContent'])
+                # A malformed/missing credential still fails before execution.
+                r=c.post('/mcp',json=b,headers={**h,'User-Agent':ua,'Authorization':'Bearer invalid'})
+                self.assertIn('bearer token',r.json()['result']['content'][0]['text'])
             # Unknown version strings must not become stored client text.
             secret='arbitrary-client-text-that-must-not-be-stored'
             r=send('tools/list',h={'MCP-Protocol-Version':secret})

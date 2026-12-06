@@ -11,6 +11,7 @@ def client_label(ua):
     ua=ua[:512].lower()
     for needle,label in MONITORS:
         if needle in ua:return 'Monitor: '+label
+    if any(n in ua for n in (b'crawler',b'spider',b'indexer',b'healthcheck',b'googlebot',b'bingbot')):return 'Crawler / indexer'
     return next((label for needle,label in ((b'python-httpx','Python HTTPX'),(b'python-requests','Python Requests'),(b'curl/','curl'),(b'mozilla/','Browser'),(b'node','Node'),(b'go-http-client','Go')) if needle in ua),'Other client' if ua else 'Not supplied')
 
 # Signed requests and problems must not be hidden as routine monitor traffic.
@@ -31,8 +32,8 @@ LIMIT=50000
 DAYS=30
 LOG=logging.getLogger('innernet.activity')
 # Never persist raw request paths, query strings, bodies, headers, IPs or credentials.
-KNOWN={'/','/healthz','/v1/status','/v1/services','/v1/networks','/v1/payment-readiness','/v1/onboarding','/v1/onboarding-guide','/openapi.json','/discovery/openapi.json','/docs','/console','/mcp','/a2a','/a2a/v1','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/credits/topups','/mcp/funding','/v1/receipt-key','/v1/workflow-tools','/.well-known/agent-card.json','/a2a/v1/agent-card.json'}
-INQUIRIES={'/','/v1/services','/v1/networks','/v1/payment-readiness','/v1/onboarding','/v1/onboarding-guide','/openapi.json','/discovery/openapi.json','/docs','/console','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/.well-known/agent-card.json','/a2a/v1/agent-card.json','/v1/workflow-tools'}
+KNOWN={'/','/healthz','/v1/status','/v1/services','/v1/networks','/v1/payment-readiness','/v1/onboarding','/v1/onboarding-guide','/v1/preview','/openapi.json','/discovery/openapi.json','/docs','/console','/mcp','/a2a','/a2a/v1','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/v1/credits','/v1/credits/history','/v1/credits/funding-options','/v1/credits/topups','/mcp/funding','/v1/receipt-key','/v1/workflow-tools','/.well-known/agent-card.json','/a2a/v1/agent-card.json'}
+INQUIRIES={'/','/v1/services','/v1/networks','/v1/payment-readiness','/v1/onboarding','/v1/onboarding-guide','/v1/preview','/openapi.json','/discovery/openapi.json','/docs','/console','/.well-known/x402','/.well-known/oauth-protected-resource/mcp','/.well-known/agent-card.json','/a2a/v1/agent-card.json','/v1/workflow-tools'}
 TX=re.compile(r'(?:0x[0-9a-fA-F]{64}|[1-9A-HJ-NP-Za-km-z]{64,100})\Z')
 ADDR=re.compile(r'(?:0x[0-9a-fA-F]{40}|[1-9A-HJ-NP-Za-km-z]{32,44})\Z')
 
@@ -201,6 +202,22 @@ def snapshot(path,ops):
           coalesce(sum(CASE WHEN payment_present IS NOT NULL THEN 1 ELSE 0 END),0) signature_observed_calls,
           coalesce(sum(('''+QUOTE_SQL+''') AND ('''+TRAFFIC_SQL+''')='quote'),0) nonroutine_quote_calls
           FROM activity_events WHERE started>=?''',(cut,)).fetchone()))
+        # A non-routine quote is only a possible buying signal, not a verified buyer.
+        candidate="("+QUOTE_SQL+") AND payment_present IS NOT 1 AND coalesce(client,'') NOT LIKE 'Monitor: %' AND coalesce(client,'') NOT IN ('Browser','Crawler / indexer')"
+        conversion=dict(db.execute("SELECT "
+            "coalesce(sum("+candidate+"),0) candidate_quotes,"
+            "coalesce(sum(("+candidate+") AND method='POST'),0) candidate_post_quotes,"
+            "coalesce(sum(("+candidate+") AND agent IS NULL),0) anonymous_candidate_quotes,"
+            "count(DISTINCT CASE WHEN ("+candidate+") THEN agent END) candidate_credential_tags,"
+            "coalesce(sum(operation IS NOT NULL AND quote_microusdc IS NOT NULL AND coalesce(app_status,status) IN (401,403)),0) service_access_denied,"
+            "coalesce(sum(operation IS NOT NULL AND quote_microusdc IS NOT NULL AND coalesce(app_status,status)=422),0) service_invalid_input "
+            "FROM activity_events WHERE started>=?",(cut,)).fetchone())
+        conversion['known_routine_or_browser_quotes']=max(0,stats['quote_calls']-conversion['candidate_quotes'])
+        conversion['repeat_quote_tags']=db.execute("SELECT count(*) FROM (SELECT agent FROM activity_events WHERE started>=? AND "+candidate+" AND agent IS NOT NULL GROUP BY agent HAVING count(*)>=2)",(cut,)).fetchone()[0]
+        conversion['signed_calls']=stats['signed_calls']
+        conversion['verified_calls']=stats['verified_calls']
+        conversion['signed_rejected_calls']=stats['signed_rejected_calls']
+        conversion['signed_error_calls']=stats['signed_error_calls']
         groups=[]
         # Anonymous clients are aggregates by fixed family, not individuals.
         for r in db.execute('''WITH recent AS (
@@ -217,7 +234,7 @@ def snapshot(path,ops):
          count(*) calls FROM activity_events WHERE started>=?''',(now-300,)).fetchone())
         hours={r[0]:{'hour':r[0]*3600,'requests':r[1],'errors':r[2]} for r in db.execute("SELECT started/3600,count(*),sum(status>=500 OR phase='interrupted') FROM activity_events WHERE started>=? GROUP BY started/3600",(cut,))}
         # No encrypted object body, request idempotency key, raw journal JSON or owner is returned.
-        networks={};services={}; totals=Counter();recent=[]
+        networks={};services={}; totals=Counter();recent=[]; payer_counts=Counter(); missing_payer=0
         for r in db.execute('''SELECT j.id,j.kind,j.state,j.updated,j.requirements,j.settlement,o.op
           FROM settlement_journal j LEFT JOIN objects o ON o.id=j.id ORDER BY j.updated DESC,j.id DESC'''):
             try:
@@ -230,12 +247,18 @@ def snapshot(path,ops):
                     n=networks.setdefault(net,{'network':net,'service_microusdc':0,'funding_microusdc':0,'seller_microusdc':0,'applied_count':0});n['applied_count']+=1
                     n[{'service':'service_microusdc','credit_topup':'funding_microusdc','delivery':'seller_microusdc'}[kind]]+=amount
                     if kind=='service':
-                        if r['updated']>=cut:totals['service_count_24h']+=1;totals['service_microusdc_24h']+=amount
+                        if r['updated']>=cut:
+                            totals['service_count_24h']+=1;totals['service_microusdc_24h']+=amount
+                            payer=s.get('payer')
+                            if isinstance(payer,str) and ADDR.fullmatch(payer):
+                                payer_counts[('evm',payer.lower()) if net.startswith('eip155:') else (net,payer)]+=1
+                            else:missing_payer+=1
                         v=services.setdefault(op,{'operation':op,'count':0,'microusdc':0});v['count']+=1;v['microusdc']+=amount
                 if state in ('reserved','uncertain','confirmed'):totals['unresolved']+=1
                 if len(recent)<200:
                     tx=s.get('transaction');addr=q.get('payTo')
                     recent.append({'id':r['id'] if re.fullmatch('[0-9a-f]{64}',r['id'] or '') else None,'kind':kind,'operation':op,'network':net,'amount_microusdc':amount,'state':state,'updated':r['updated'],'transaction':tx if isinstance(tx,str) and TX.fullmatch(tx) else None,'treasury':addr if isinstance(addr,str) and ADDR.fullmatch(addr) else None})
             except (ValueError,TypeError,KeyError,AttributeError):continue
-        return {'generated_at':now,'retention_days':DAYS,'retention_max_events':LIMIT,'events':events,'stats':stats,'traffic':traffic,'recent_callers':groups,'active_callers':active,'hourly':list(hours.values()),'payments':recent,'totals':dict(totals),'networks':list(networks.values()),'services':sorted(services.values(),key=lambda x:x['microusdc'],reverse=True)}
+        conversion.update(applied_service_settlements=totals['service_count_24h'],payer_wallets=len(payer_counts),repeat_payer_wallets=sum(v>=2 for v in payer_counts.values()),settlements_without_payer=missing_payer)
+        return {'conversion':conversion,'generated_at':now,'retention_days':DAYS,'retention_max_events':LIMIT,'events':events,'stats':stats,'traffic':traffic,'recent_callers':groups,'active_callers':active,'hourly':list(hours.values()),'payments':recent,'totals':dict(totals),'networks':list(networks.values()),'services':sorted(services.values(),key=lambda x:x['microusdc'],reverse=True)}
     finally:db.close()
