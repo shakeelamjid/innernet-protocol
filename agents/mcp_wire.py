@@ -1,7 +1,7 @@
 """Stateless, dual-era MCP wire helpers. No credentials, I/O, or payment handling."""
 import base64, re
 MODERN='2026-07-28'
-LEGACY=('2025-03-26','2025-06-18','2025-11-25')
+LEGACY=('2024-11-05','2025-03-26','2025-06-18','2025-11-25')
 SUPPORTED=(*LEGACY,MODERN)
 PFX='io.modelcontextprotocol/'
 VERSION=PFX+'protocolVersion'
@@ -64,6 +64,8 @@ def modern_request(method,params,headers=None):
   return False
  modern=(explicit==MODERN or method=='server/discover' or headers is not None and ('mcp-method' in headers or 'mcp-name' in headers))
  if not modern:return False
+ # An unversioned server/discover is a free, legacy-style probe. No tool execution is eligible.
+ if method=='server/discover' and explicit is None and (headers is None or not any(h in headers for h in ('mcp-method','mcp-name'))):return True
  if not isinstance(meta,dict) or not isinstance(version,str) or not isinstance(meta.get(CAPABILITIES),dict):
   raise WireError(-32602,'Modern MCP request requires version and client capabilities')
  if CLIENT in meta:
@@ -72,7 +74,7 @@ def modern_request(method,params,headers=None):
    raise WireError(-32602,'Invalid client information')
  if headers is not None:
   if hv!=version or single_header(headers,'mcp-method')!=method:
-   raise WireError(-32020,'MCP version or method header mismatch')
+   raise WireError(-32020,'MCP version or method header mismatch',{'required_headers':{'MCP-Protocol-Version':version,'Mcp-Method':method}})
   if method in ('tools/call','prompts/get','resources/read'):
    name=params.get('uri' if method=='resources/read' else 'name')
    if not isinstance(name,str) or decode_name(single_header(headers,'mcp-name'))!=name:raise WireError(-32020,'MCP name header mismatch')

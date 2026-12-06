@@ -50,7 +50,7 @@ class Conversion(Buyer):
         self.assertEqual(self.f.settles,1)
         self.c.get('/v1/'+op,headers={'User-Agent':'SentinelOracle'})
         snap=live_activity.snapshot(Path(self.tmp.name)/'agents.db',OPS)
-        cv=snap['conversion'];self.assertGreater(cv['candidate_quotes'],0);self.assertGreater(cv['known_routine_or_browser_quotes'],0)
+        cv=snap['conversion'];self.assertGreater(cv['validated_quotes'],0);self.assertGreater(cv['input_coverage_quotes'],0);self.assertTrue(any(t['transport']=='MCP' for t in cv['transports']));self.assertGreater(cv['candidate_quotes'],0);self.assertGreater(cv['known_routine_or_browser_quotes'],0)
         self.assertEqual(cv['signed_calls'],3);self.assertEqual(cv['verified_calls'],1)
         self.assertEqual(cv['applied_service_settlements'],1);self.assertEqual(cv['settlements_without_payer'],1)
 if __name__=='__main__':unittest.main()

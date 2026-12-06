@@ -51,7 +51,7 @@ def init(db):
       CREATE INDEX IF NOT EXISTS activity_journal_updated ON settlement_journal(updated DESC,id DESC);
     ''')
     columns={r[1] for r in db.execute('PRAGMA table_info(activity_events)')}
-    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','payment_verified':'INTEGER','rpc_error_code':'INTEGER','mcp_revision':'TEXT','mcp_diagnostic':'TEXT'}.items():
+    for name,kind in {'call_id':'TEXT','phase':'TEXT','operation':'TEXT','request_tag':'TEXT','journal_id':'TEXT','auth_state':'TEXT','quote_microusdc':'INTEGER','billing':'TEXT','app_status':'INTEGER','client':'TEXT','updated_ms':'INTEGER','replay':'INTEGER','quote_sent':'INTEGER','payment_present':'INTEGER','payment_verified':'INTEGER','rpc_error_code':'INTEGER','mcp_revision':'TEXT','mcp_diagnostic':'TEXT','input_validated':'INTEGER'}.items():
         if name not in columns:db.execute(f'ALTER TABLE activity_events ADD COLUMN {name} {kind}')
     db.execute('CREATE UNIQUE INDEX IF NOT EXISTS activity_call_id ON activity_events(call_id)')
     # Rows left open by a previous process are not successful requests.
@@ -122,11 +122,11 @@ class Activity:
             self.dropped+=1;self.health['dropped_writes']=self.dropped
             if self.dropped==1 or self.dropped%100==0:LOG.warning('Activity write failed; dropped events=%d',self.dropped)
     def update(self,call_id,fields):
-        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','payment_present','payment_verified','rpc_error_code','mcp_revision','mcp_diagnostic'}
+        allowed={'phase','operation','request_tag','journal_id','auth_state','quote_microusdc','billing','app_status','agent','status','elapsed_ms','endpoint','category','replay','quote_sent','payment_present','payment_verified','rpc_error_code','mcp_revision','mcp_diagnostic','input_validated'}
         fields={k:v for k,v in fields.items() if k in allowed}
         if 'rpc_error_code' in fields and fields['rpc_error_code'] not in (-32700,-32600,-32601,-32602,-32002,-32020,-32022):fields.pop('rpc_error_code')
         if 'mcp_revision' in fields and fields['mcp_revision'] is not None and not (isinstance(fields['mcp_revision'],str) and (fields['mcp_revision']=='unrecognized' or re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',fields['mcp_revision']))):fields.pop('mcp_revision')
-        if 'mcp_diagnostic' in fields and fields['mcp_diagnostic'] not in ('retired lifecycle method','retired lifecycle notification'):fields.pop('mcp_diagnostic')
+        if 'mcp_diagnostic' in fields and fields['mcp_diagnostic'] not in ('retired lifecycle method','retired lifecycle notification','routing header mismatch'):fields.pop('mcp_diagnostic')
         if not fields:return
         fields['updated_ms']=int(time.time()*1000)
         self._write('UPDATE activity_events SET '+','.join(k+'=?' for k in fields)+' WHERE call_id=?',(*fields.values(),call_id))
@@ -214,6 +214,12 @@ def snapshot(path,ops):
             "FROM activity_events WHERE started>=?",(cut,)).fetchone())
         conversion['known_routine_or_browser_quotes']=max(0,stats['quote_calls']-conversion['candidate_quotes'])
         conversion['repeat_quote_tags']=db.execute("SELECT count(*) FROM (SELECT agent FROM activity_events WHERE started>=? AND "+candidate+" AND agent IS NOT NULL GROUP BY agent HAVING count(*)>=2)",(cut,)).fetchone()[0]
+        # Actual successful application validation is recorded separately from price-only probes.
+        conversion['validated_quotes']=db.execute("SELECT count(*) FROM activity_events WHERE started>=? AND "+candidate+" AND input_validated=1",(cut,)).fetchone()[0]
+        conversion['input_coverage_quotes']=db.execute("SELECT count(*) FROM activity_events WHERE started>=? AND "+candidate+" AND input_validated IS NOT NULL",(cut,)).fetchone()[0]
+        conversion['price_only_quotes']=db.execute("SELECT count(*) FROM activity_events WHERE started>=? AND "+candidate+" AND (method IN ('GET','HEAD') OR input_validated=0)",(cut,)).fetchone()[0]
+        conversion['unknown_input_quotes']=max(0,conversion['candidate_quotes']-conversion['validated_quotes']-conversion['price_only_quotes'])
+        conversion['transports']=[dict(r) for r in db.execute("SELECT CASE WHEN endpoint='/mcp' OR endpoint LIKE '/mcp/%' THEN 'MCP' WHEN endpoint LIKE '/a2a%' THEN 'A2A' WHEN endpoint LIKE '/v1/%' THEN 'REST' ELSE 'Web / discovery' END transport,count(*) calls,coalesce(sum("+QUOTE_SQL+"),0) quotes,coalesce(sum("+candidate+"),0) candidates,coalesce(sum(payment_present=1),0) signed,coalesce(sum(payment_present IS NOT NULL),0) observed,coalesce(sum(coalesce(app_status,status) IN (404,405,422)),0) friction FROM activity_events WHERE started>=? GROUP BY 1",(cut,))]
         conversion['signed_calls']=stats['signed_calls']
         conversion['verified_calls']=stats['verified_calls']
         conversion['signed_rejected_calls']=stats['signed_rejected_calls']

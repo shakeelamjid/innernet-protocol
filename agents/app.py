@@ -245,7 +245,7 @@ def create_app(path=None,payments=None,dev_token=None):
  def process(op,b,r):
   if getattr(r.state,'managed_key',None) and r.state.managed_key['scope']!='write': fail(403,'Write key required')
   s=OPS[op]
-  live_activity.note(r,phase='validating',operation=op,quote_microusdc=s['price_microusdc'])
+  live_activity.note(r,phase='validating',operation=op,quote_microusdc=s['price_microusdc'],input_validated=0)
   sig=getattr(r.state,'mcp_payment',None) or r.headers.get('payment-signature')
   anonymous=not r.headers.get('authorization') and not getattr(r.state,'managed_key',None) and not getattr(r.state,'oauth_owner',None)
   direct=public_service(s) and not getattr(r.state,'use_credit',False) and r.headers.get('x-innernet-billing')!='credit'
@@ -268,6 +268,7 @@ def create_app(path=None,payments=None,dev_token=None):
    # A payment payload may later be public on chain, so never use it as a bearer.
    if not sig:
     prepare(s,b,'public-proof')
+    live_activity.note(r,input_validated=1)
     return challenge(payment_quote(s))
    who='public-proof:'+payhash
    idem='x402:'+payhash
@@ -277,6 +278,7 @@ def create_app(path=None,payments=None,dev_token=None):
    if not explicit and direct and not sig:
     if op in paused:fail(503,'Service paused for new requests')
     prepare(s,b,who)
+    live_activity.note(r,input_validated=1)
     return challenge(payment_quote(s))
    idem=text(explicit or ('x402:'+payhash if payhash else ''),LABEL)
   if (policy or {}).get('mode')=='pilot' and not secrets.compare_digest(who,policy.get('pilot_sha256','')): fail(403,'Restricted payment pilot')
@@ -296,6 +298,7 @@ def create_app(path=None,payments=None,dev_token=None):
     fail(409,'Request pending or settlement uncertain; check request status, do not use a new key.')
   if op in paused: fail(503,'Service paused for new requests')
   payload,expires,at,cap=prepare(s,b,who)
+  live_activity.note(r,input_validated=1)
   if use_credit and sig: fail(400,'Choose credit or x402, not both')
   if not bypass and not use_credit:
    accepts=available(s['price_microusdc'])
@@ -480,7 +483,7 @@ def create_app(path=None,payments=None,dev_token=None):
   live_activity.note(r,mcp_revision=mcp_wire.revision_label(params,r.headers))
   try: modern=mcp_wire.modern_request(method,params,r.headers)
   except mcp_wire.WireError as e:
-   live_activity.note(r,app_status=400,rpc_error_code=e.code)
+   live_activity.note(r,app_status=400,rpc_error_code=e.code,mcp_diagnostic='routing header mismatch' if e.code==-32020 else None)
    return JSONResponse(e.payload(ident),400)
   if 'id' not in body:
    if not modern and method.startswith('notifications/'):return Response(status_code=202)

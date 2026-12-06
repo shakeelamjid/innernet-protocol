@@ -35,6 +35,7 @@ class Compatibility(unittest.TestCase):
      self.assertNotIn('contents',r.json());self.assertNotIn('passwd',r.text)
      b,h=modern('prompts/get',{'name':'absent'},version=version);h['Mcp-Name']='absent'
      self.assertEqual(c.post('/mcp',json=b,headers=h).json()['error']['code'],-32602)
+    r=c.post('/mcp',json={'jsonrpc':'2.0','id':1,'method':'server/discover'});self.assertEqual(r.status_code,200)
     b,h=modern('server/discover');r=c.post('/mcp',json=b,headers=h)
     self.assertEqual(set(r.json()['result']['capabilities']),{'tools','prompts','resources'})
     b,h=modern('initialize');self.assertEqual(c.post('/mcp',json=b,headers=h).status_code,404)
