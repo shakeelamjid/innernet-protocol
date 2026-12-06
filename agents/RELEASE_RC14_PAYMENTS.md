@@ -1,6 +1,6 @@
 # INNERNET RC14 — buyer compatibility
 
-Apply to the root of shakeelamjid/innernet-protocol after RC13. Commit the
+This complete RC14 delta replaces the earlier RC14 payment delta and build hotfix. Apply all files to the root of shakeelamjid/innernet-protocol after RC13 (or a partially uploaded RC14). Commit the
 changed files and redeploy innernet-registry in Coolify. No website delta,
 new environment variables, new wallet, database reset, or credential rotation.
 The activity migration adds a nullable column; it retains existing records.
@@ -53,3 +53,6 @@ A real end-to-end paid purchase is a separate operator-authorized test.
 proofs, replay, private owner isolation, payment mismatch, pilot restrictions,
 legacy and modern MCP, dashboard and onboarding. pytest-only tests could
 not run in the current workspace (pytest unavailable). No real funds moved.
+
+## Deployment build correction
+The registry Dockerfile image label now matches RC14. The build health smoke reads the expected release from agents/catalog.json, so later version changes no longer require editing hard-coded smoke assertions. It retains the health, discovery, MCP and no-payment checks. The patched agent build smoke and 11 unittest cases passed again locally. Registry smoke could not execute locally because the registry webauthn dependency is absent; the complete Docker build must be confirmed in Coolify.
